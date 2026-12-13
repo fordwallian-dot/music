@@ -1,0 +1,37 @@
+{
+  "playlists": [
+    {
+      "id": "favorites",
+      "name": "我喜欢的音乐",
+      "description": "收藏的心动旋律与无损珍藏",
+      "trackIds": [],
+      "tracksSnapshot": [],
+      "createdAt": 1797162002035,
+      "updatedAt": 1797162002035,
+      "isSystem": true
+    },
+    {
+      "id": "late-night-vinyl",
+      "name": "深夜黑胶电台",
+      "description": "适合独处与深夜聆听的温暖律动",
+      "trackIds": [],
+      "tracksSnapshot": [],
+      "createdAt": 1797162002035,
+      "updatedAt": 1797162002035
+    }
+  ],
+  "profile": {
+    "totalPlays": 1,
+    "likedTrackIds": [],
+    "genreWeights": {
+      "Dubstep": 1
+    },
+    "artistWeights": {
+      "Ronnie Stelly": 1
+    },
+    "recentTrackIds": [
+      "aud_ZRRBr6"
+    ]
+  },
+  "customLyrics": {}
+}

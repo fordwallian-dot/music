@@ -1,0 +1,6 @@
+{
+  "name": "律动黑胶 VinyPulse",
+  "description": "开源 PWA 无损音乐播放器，支持免费开源曲库、本地无损扫描、IndexedDB 离线下载、LRC 同步歌词与个性化推荐。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
