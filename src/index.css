@@ -1,19 +1,22 @@
 @import "tailwindcss";
 
 :root {
-  --bg-canvas: #0A0A0E;
-  --bg-surface: #14141A;
-  --bg-elevated: #1C1C24;
-  --accent-dynamic: #E5A93C;
-  --accent-rgb: 229, 169, 60;
+  --bg-canvas: #000000;
+  --bg-panel: #121212;
+  --bg-card: #181818;
+  --bg-elevated: #282828;
+  --spotify-green: #1ed760;
+  --spotify-green-hover: #1fdf64;
+  --accent-dynamic: #1ed760;
+  --accent-rgb: 30, 215, 96;
 }
 
 @layer base {
   html,
   body {
     background-color: var(--bg-canvas);
-    color: #F4F4F6;
-    font-family: 'Outfit', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+    color: #ffffff;
+    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
     overscroll-behavior-y: contain;
     -webkit-tap-highlight-color: transparent;
   }
@@ -42,29 +45,55 @@
   animation-play-state: paused;
 }
 
+/* Spotify-style equalizer bars animation for currently playing row */
+@keyframes eq-bar-pulse {
+  0%, 100% {
+    transform: scaleY(0.35);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.eq-bar-1 {
+  animation: eq-bar-pulse 0.75s ease-in-out infinite;
+  transform-origin: bottom;
+}
+.eq-bar-2 {
+  animation: eq-bar-pulse 0.6s ease-in-out 0.2s infinite;
+  transform-origin: bottom;
+}
+.eq-bar-3 {
+  animation: eq-bar-pulse 0.85s ease-in-out 0.35s infinite;
+  transform-origin: bottom;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .animate-vinyl-spin {
+  .animate-vinyl-spin,
+  .eq-bar-1,
+  .eq-bar-2,
+  .eq-bar-3 {
     animation: none;
   }
 }
 
-/* Subtle custom scrollbar for dark studio surfaces */
+/* Spotify subtle dark scrollbar */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 8px;
+  height: 8px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.18);
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.24);
+  background: rgba(255, 255, 255, 0.34);
 }
 
 .mask-fade {
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, black 10%, black 90%, transparent 100%);
-  mask-image: linear-gradient(to bottom, transparent 0%, black 10%, black 90%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, black 12%, black 88%, transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0%, black 12%, black 88%, transparent 100%);
 }

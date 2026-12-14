@@ -1,5 +1,5 @@
-import React, {useState} from 'react';
-import {Disc3} from 'lucide-react';
+import React, {useEffect, useState} from 'react';
+import {Music2} from 'lucide-react';
 
 interface CoverArtProps {
   src?: string;
@@ -11,27 +11,24 @@ interface CoverArtProps {
 export const CoverArt: React.FC<CoverArtProps> = ({src, alt, className = '', size = 'md'}) => {
   const [failed, setFailed] = useState(false);
 
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
   const iconSizes = {
-    sm: 'w-5 h-5',
-    md: 'w-7 h-7',
-    lg: 'w-10 h-10',
-    xl: 'w-16 h-16',
+    sm: 'w-4 h-4',
+    md: 'w-6 h-6',
+    lg: 'w-9 h-9',
+    xl: 'w-14 h-14',
   };
 
   if (!src || failed) {
     return (
       <div
-        className={`relative flex items-center justify-center overflow-hidden bg-gradient-to-br from-[#1D1D26] via-[#121217] to-[#0A0A0E] text-[#8E8E9E] select-none ${className}`}
+        className={`relative flex items-center justify-center overflow-hidden bg-[#282828] text-[#B3B3B3] select-none ${className}`}
         aria-label={alt}
       >
-        <div
-          className="absolute inset-0 opacity-20"
-          style={{
-            background:
-              'radial-gradient(circle at 30% 30%, rgba(var(--accent-rgb), 0.35), transparent 65%)',
-          }}
-        />
-        <Disc3 className={`${iconSizes[size]} relative z-10 opacity-75`} strokeWidth={1.5} />
+        <Music2 className={`${iconSizes[size]} relative z-10 opacity-80`} strokeWidth={1.75} />
       </div>
     );
   }
@@ -42,7 +39,7 @@ export const CoverArt: React.FC<CoverArtProps> = ({src, alt, className = '', siz
       alt={alt}
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
-      className={`object-cover bg-[#14141A] ${className}`}
+      className={`object-cover bg-[#282828] ${className}`}
       loading="lazy"
     />
   );

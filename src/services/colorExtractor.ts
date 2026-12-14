@@ -4,8 +4,8 @@ export interface ExtractedColor {
 }
 
 const DEFAULT_COLOR: ExtractedColor = {
-  hex: '#E5A93C',
-  rgb: '229, 169, 60',
+  hex: '#1ED760',
+  rgb: '30, 215, 96',
 };
 
 function rgbToHex(r: number, g: number, b: number): string {
@@ -20,15 +20,14 @@ function rgbToHex(r: number, g: number, b: number): string {
   );
 }
 
-// Boost dark/muddy album colors so accent text & highlights maintain readable contrast on #0A0A0E
+// Boost dark/muddy album colors so accent text & gradient washes stay vibrant on #121212
 function liftForDarkTheme(r: number, g: number, b: number): [number, number, number] {
   const max = Math.max(r, g, b);
   const min = Math.min(r, g, b);
   const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
 
   if (max - min < 18) {
-    // Near-grayscale album art -> warm brushed gold
-    return [229, 169, 60];
+    return [30, 215, 96];
   }
 
   let factor = 1;
@@ -63,9 +62,9 @@ export async function extractAccentColor(imageUrl?: string): Promise<ExtractedCo
         const data = ctx.getImageData(0, 0, size, size).data;
 
         let bestScore = -1;
-        let bestR = 229;
-        let bestG = 169;
-        let bestB = 60;
+        let bestR = 30;
+        let bestG = 215;
+        let bestB = 96;
 
         for (let i = 0; i < data.length; i += 4) {
           const r = data[i];

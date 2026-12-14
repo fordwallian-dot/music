@@ -20,16 +20,16 @@ export const EqualizerPanel: React.FC<EqualizerPanelProps> = ({
   onChangeBand,
 }) => {
   return (
-    <div className="rounded-2xl border border-white/[0.08] bg-[#14141A] p-4 sm:p-5">
+    <div className="rounded-lg bg-[#181818] p-4 sm:p-5">
       <div className="flex items-center justify-between gap-4 mb-4">
         <div className="flex items-center gap-2">
-          <Sliders className="w-4 h-4 text-[#E5A93C]" />
-          <h3 className="text-sm font-semibold text-white">10 段 Hi-Fi 参量均衡器</h3>
+          <Sliders className="w-4 h-4 text-[#1ED760]" />
+          <h3 className="text-sm font-bold text-white">均衡器 (Equalizer)</h3>
         </div>
         <button
           type="button"
           onClick={() => onSelectPreset('flat', EQ_PRESETS[0].gains)}
-          className="min-h-[36px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs text-[#A2A2B2] hover:text-white hover:bg-white/[0.06] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold text-[#B3B3B3] hover:text-white hover:bg-white/[0.08] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
           <RotateCcw className="w-3.5 h-3.5" />
           重置直出
@@ -37,7 +37,7 @@ export const EqualizerPanel: React.FC<EqualizerPanelProps> = ({
       </div>
 
       {/* Interactive Preset Buttons */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-2 mb-4">
+      <div className="flex items-center gap-2 overflow-x-auto pb-2 mb-4">
         {EQ_PRESETS.map((preset) => {
           const active = activePresetId === preset.id;
           return (
@@ -45,12 +45,11 @@ export const EqualizerPanel: React.FC<EqualizerPanelProps> = ({
               key={preset.id}
               type="button"
               onClick={() => onSelectPreset(preset.id, preset.gains)}
-              className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`min-h-[36px] px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 active
-                  ? 'text-[#0A0A0E]'
-                  : 'bg-white/[0.04] text-[#B4B4C2] hover:text-white hover:bg-white/[0.08]'
+                  ? 'bg-[#1ED760] text-black'
+                  : 'bg-[#282828] text-white hover:bg-[#333333]'
               }`}
-              style={active ? {backgroundColor: 'var(--accent-dynamic)'} : undefined}
             >
               {preset.name}
             </button>
@@ -64,7 +63,7 @@ export const EqualizerPanel: React.FC<EqualizerPanelProps> = ({
           const val = gains[idx] ?? 0;
           return (
             <div key={freq} className="flex flex-col items-center gap-2">
-              <span className="text-[10px] font-mono-num text-[#8E8E9E]">
+              <span className="text-[10px] font-mono-num text-[#B3B3B3]">
                 {val > 0 ? `+${val.toFixed(1)}` : val.toFixed(1)}
               </span>
               <div className="h-28 flex items-center justify-center">
@@ -76,10 +75,10 @@ export const EqualizerPanel: React.FC<EqualizerPanelProps> = ({
                   value={val}
                   aria-label={`${formatFreq(freq)}Hz 增益`}
                   onChange={(e) => onChangeBand(idx, parseFloat(e.target.value))}
-                  className="w-24 -rotate-90 accent-[#E5A93C] cursor-pointer"
+                  className="w-24 -rotate-90 accent-[#1ED760] cursor-pointer"
                 />
               </div>
-              <span className="text-[10px] font-mono-num text-[#686878]">{formatFreq(freq)}</span>
+              <span className="text-[10px] font-mono-num text-[#7C7C7C]">{formatFreq(freq)}</span>
             </div>
           );
         })}
