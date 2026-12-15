@@ -1,11 +1,15 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
+  ChevronRight,
   Clock3,
   FolderSearch,
   HardDriveDownload,
   Heart,
+  History,
   Home,
+  LayoutGrid,
   Library,
+  List,
   ListMusic,
   Loader2,
   Maximize2,
@@ -18,11 +22,14 @@ import {
   Repeat1,
   Search,
   Server,
+  Settings,
   Shuffle,
   SkipBack,
   SkipForward,
   Sliders,
+  Smartphone,
   Trash2,
+  User,
   Volume2,
   WifiOff,
   X,
@@ -35,6 +42,7 @@ import {
   CreatePlaylistModal,
   LocalScanModal,
 } from './components/PlaylistModals';
+import {WishlistModal} from './components/WishlistModal';
 import {PWAInstallButton} from './components/PWAInstallButton';
 import {formatAudioSpec, formatDuration, TrackRow} from './components/TrackRow';
 import {useOnlineStatus} from './hooks/useOnlineStatus';
@@ -62,28 +70,45 @@ import type {
 
 type NavTab = 'discover' | 'search' | 'library' | 'playlists' | 'offline';
 
-const GENRE_FILTERS = ['全部', 'Electronic', 'Lo-Fi', 'Ambient', 'Jazz', 'Classical', 'Acoustic', 'Rock'];
+const TRACK_CATEGORIES = ['8090经典歌曲', '网络流行', '摇滚', '经典英文歌曲', '流行榜单'] as const;
+const GENRE_FILTERS = ['全部', '个人专辑', '8090经典歌曲', '网络流行', '摇滚', '经典英文歌曲', '流行榜单', '推荐电台', '红心收藏', '无损 FLAC'];
+
+const ROCK_RE = /rock|punk|metal|beyond|许巍|汪峰|朴树|痛仰|黑豹|唐朝|窦唯|伍佰|谢天笑|新裤子|逃跑计划|草东|万能青年旅店|摇滚/i;
+const WEB_POP_RE = /许嵩|汪苏泷|徐良|本兮|单色凌|阿悄|庄心妍|陈雪凝|海来阿木|大欢|小阿枫|任然|王贰浪|网络|抖音|热歌/i;
+const CLASSIC_8090_RE = /周杰伦|林俊杰|陈奕迅|王菲|张学友|刘德华|五月天|孙燕姿|蔡依林|梁静茹|陶喆|王力宏|张韶涵|莫文蔚|张宇|任贤齐|刀郎|李宗盛|罗大佑|谭咏麟|张国荣|梅艳芳|齐秦|经典|怀旧/i;
+
+function classifyTrack(track: Track): string {
+  if (track.category) return track.category;
+  const text = `${track.genre || ''} ${track.artist || ''} ${track.title || ''} ${track.album || ''}`;
+  if (ROCK_RE.test(text)) return '摇滚';
+  if (!/[\u4e00-\u9fa5]/.test(track.title || '') && /[a-zA-Z]{2,}/.test(track.title || '')) {
+    return '经典英文歌曲';
+  }
+  if (WEB_POP_RE.test(text)) return '网络流行';
+  if (CLASSIC_8090_RE.test(text)) return '8090经典歌曲';
+  return '流行榜单';
+}
 
 const CURATED_MIXES = [
   {
-    id: 'mix_midnight',
-    title: '深夜黑胶电台',
-    subtitle: 'Lo-Fi · 爵士律动',
-    genre: 'Lo-Fi',
+    id: 'mix_classic',
+    title: '8090 电台',
+    subtitle: '怀旧金曲 · 青春回忆',
+    genre: '8090经典歌曲',
     cover: '/src/assets/images/cover_midnight_vinyl_1797132168604.jpg',
   },
   {
-    id: 'mix_analog',
-    title: '模拟合成漫游',
-    subtitle: 'Ambient · 电子器乐',
-    genre: 'Electronic',
+    id: 'mix_pop',
+    title: '热歌榜单',
+    subtitle: '曲库热播 · 精选排行',
+    genre: '流行榜单',
     cover: '/src/assets/images/cover_analog_drift_1797132166952.jpg',
   },
   {
-    id: 'mix_acoustic',
-    title: '原声晨曦现场',
-    subtitle: 'Acoustic · 吉他民谣',
-    genre: 'Acoustic',
+    id: 'mix_radio',
+    title: '推荐电台',
+    subtitle: '私人 FM · 随机漫游',
+    genre: '推荐电台',
     cover: '/src/assets/images/cover_acoustic_dawn_1797132167716.jpg',
   },
 ];
@@ -161,6 +186,12 @@ export default function App() {
   const [createPlaylistOpen, setCreatePlaylistOpen] = useState(false);
   const [playlistTargetTrack, setPlaylistTargetTrack] = useState<Track | null>(null);
   const [scanModalOpen, setScanModalOpen] = useState(false);
+  const [wishlistModalOpen, setWishlistModalOpen] = useState(false);
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [libraryView, setLibraryView] = useState<'list' | 'grid'>('list');
+  const [mobileLibFilter, setMobileLibFilter] = useState<
+    'all' | 'playlists' | 'artists' | 'albums' | 'downloaded'
+  >('all');
   const [scanning, setScanning] = useState(false);
   const [scanStatus, setScanStatus] = useState('');
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -183,6 +214,176 @@ export default function App() {
   const localTracks = useMemo(() => localRecords.map((r) => r.track), [localRecords]);
   const offlineTracks = useMemo(() => offlineRecords.map((r) => r.track), [offlineRecords]);
   const likedSet = useMemo(() => new Set(profile.likedTrackIds), [profile.likedTrackIds]);
+
+  const [radioSeed, setRadioSeed] = useState(0);
+  const [selectedAlbum, setSelectedAlbum] = useState<string | null>(null);
+
+  const albumCollections = useMemo(() => {
+    const map = new Map<string, {album: string; artist: string; tracks: Track[]; cover?: string}>();
+    for (const track of serverTracks) {
+      const rawAlbum = (track.album || '').trim();
+      const albumName =
+        rawAlbum && rawAlbum !== '未知专辑' && rawAlbum !== 'Unknown Album'
+          ? rawAlbum
+          : `${(track.artist || '未知歌手').trim()} · 精选集`;
+      const existing = map.get(albumName);
+      if (existing) {
+        existing.tracks.push(track);
+      } else {
+        map.set(albumName, {
+          album: albumName,
+          artist: track.artist || '未知歌手',
+          tracks: [track],
+          cover: track.artwork,
+        });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => b.tracks.length - a.tracks.length);
+  }, [serverTracks]);
+
+  const discoverFilteredTracks = useMemo(() => {
+    const base = serverTracks;
+    if (selectedGenre === '个人专辑') {
+      if (selectedAlbum) {
+        const found = albumCollections.find((a) => a.album === selectedAlbum);
+        return found ? found.tracks : base;
+      }
+      return base;
+    }
+    if (
+      selectedGenre === '8090经典歌曲' ||
+      selectedGenre === '网络流行' ||
+      selectedGenre === '摇滚' ||
+      selectedGenre === '经典英文歌曲'
+    ) {
+      return base.filter((t) => classifyTrack(t) === selectedGenre);
+    }
+    if (selectedGenre === '流行榜单') {
+      return [...base].reverse();
+    }
+    if (selectedGenre === '推荐电台') {
+      const copy = [...base];
+      for (let i = copy.length - 1; i > 0; i--) {
+        const j = (i * 7 + radioSeed * 13 + copy.length) % (i + 1);
+        [copy[i], copy[j]] = [copy[j], copy[i]];
+      }
+      return copy;
+    }
+    if (selectedGenre === '红心收藏') {
+      return base.filter((t) => likedSet.has(t.id));
+    }
+    if (selectedGenre === '无损 FLAC') {
+      return base.filter((t) => /flac|wav|ape|dsf|dff/i.test(t.format || '') || t.lossless);
+    }
+    return base;
+  }, [serverTracks, selectedGenre, selectedAlbum, albumCollections, likedSet, radioSeed]);
+
+  const handleChangeTrackCategory = useCallback(
+    async (track: Track, category: string) => {
+      try {
+        const res = await fetch('/api/server-library/category', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({trackId: track.id, category}),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showToast(data.error || '修改分类失败');
+          return;
+        }
+        if (Array.isArray(data.tracks)) {
+          setServerTracks(data.tracks);
+        }
+        showToast(category ? `已归类到「${category}」` : '已恢复自动分类');
+      } catch {
+        showToast('修改分类失败');
+      }
+    },
+    [showToast]
+  );
+
+  const artistCollections = useMemo(() => {
+    const map = new Map<string, Track[]>();
+    for (const track of serverTracks) {
+      const artistName = (track.artist || '未知歌手').trim();
+      const list = map.get(artistName) || [];
+      list.push(track);
+      map.set(artistName, list);
+    }
+    return Array.from(map.entries())
+      .map(([artist, tracks]) => ({artist, tracks, cover: tracks[0]?.artwork}))
+      .sort((a, b) => b.tracks.length - a.tracks.length)
+      .slice(0, 10);
+  }, [serverTracks]);
+
+  // 顶部分类胶囊属于「具体流派」时，推荐与歌手书架同步过滤
+  const isGenreSpecific = useMemo(
+    () => ['8090经典歌曲', '网络流行', '摇滚', '经典英文歌曲'].includes(selectedGenre),
+    [selectedGenre]
+  );
+
+  const shelfRecommendations = useMemo(
+    () => (isGenreSpecific ? recommendations.filter((t) => classifyTrack(t) === selectedGenre) : recommendations),
+    [isGenreSpecific, recommendations, selectedGenre]
+  );
+
+  const shelfArtistCollections = useMemo(() => {
+    if (!isGenreSpecific) return artistCollections;
+    const map = new Map<string, Track[]>();
+    for (const track of serverTracks) {
+      if (classifyTrack(track) !== selectedGenre) continue;
+      const artistName = (track.artist || '未知歌手').trim();
+      const list = map.get(artistName) || [];
+      list.push(track);
+      map.set(artistName, list);
+    }
+    return Array.from(map.entries())
+      .map(([artist, tracks]) => ({artist, tracks, cover: tracks[0]?.artwork}))
+      .sort((a, b) => b.tracks.length - a.tracks.length)
+      .slice(0, 10);
+  }, [isGenreSpecific, artistCollections, serverTracks, selectedGenre]);
+
+  // 抽屉「最近动态」：优先取真实收听记录，不足 5 首时用曲库补齐
+  const recentTracks = useMemo(() => {
+    const pool = [...serverTracks, ...recommendations, ...offlineTracks, ...localTracks];
+    const byId = new Map(pool.map((t) => [t.id, t]));
+    const list: Track[] = [];
+    const seen = new Set<string>();
+    for (const id of profile.recentTrackIds) {
+      const track = byId.get(id);
+      if (track && !seen.has(track.id)) {
+        seen.add(track.id);
+        list.push(track);
+      }
+      if (list.length >= 5) break;
+    }
+    if (list.length === 0) {
+      list.push(...pool.slice(0, 5));
+    }
+    return list;
+  }, [serverTracks, recommendations, offlineTracks, localTracks, profile.recentTrackIds]);
+
+  // 移动端音乐库：置顶红心 + 全部歌单
+  const mobileLibraryItems = useMemo(() => {
+    const items: Array<{id: string; name: string; meta: string; cover?: string; isFav?: boolean}> = [];
+    const fav = playlists.find((p) => p.id === 'favorites');
+    items.push({
+      id: 'favorites',
+      name: '我喜欢的音乐',
+      meta: `歌单 · ${fav?.trackIds.length ?? profile.likedTrackIds.length} 首`,
+      isFav: true,
+    });
+    for (const pl of playlists) {
+      if (pl.id === 'favorites') continue;
+      items.push({
+        id: pl.id,
+        name: pl.name,
+        meta: `歌单 · ${pl.trackIds.length} 首`,
+        cover: pl.tracksSnapshot?.[0]?.artwork,
+      });
+    }
+    return items;
+  }, [playlists, profile.likedTrackIds.length]);
 
   const refreshLocalAndOffline = useCallback(async () => {
     const [locals, offlines] = await Promise.all([
@@ -260,6 +461,13 @@ export default function App() {
       active = false;
     };
   }, [currentTrack?.artwork]);
+
+  // 顶部胶囊：选中项自动滚入可视区（手机窄屏分类较多时）
+  useEffect(() => {
+    const el = document.querySelector<HTMLElement>('[data-pill-active="true"]');
+    if (!el) return;
+    el.scrollIntoView({block: 'nearest', inline: 'center', behavior: 'smooth'});
+  }, [selectedGenre, activeTab]);
 
   const fetchLyricsForTrack = useCallback(async (track: Track): Promise<SyncedLyricsResult | null> => {
     const customSaved = await getCustomLyricsOffline(track.id);
@@ -758,26 +966,75 @@ export default function App() {
       )}
 
       {/* SPOTIFY GLOBAL TOP BAR */}
-      <header className="h-16 px-3 sm:px-5 flex items-center justify-between gap-4 bg-black shrink-0">
-        {/* Left: Brand Mark + Spotify Home Pill Button */}
-        <div className="flex items-center gap-2.5 shrink-0">
+      <header className="h-14 md:h-16 px-3 sm:px-5 flex items-center gap-2 sm:gap-4 bg-black shrink-0">
+        {/* Left: Brand Mark (desktop) / Avatar trigger (mobile) */}
+        <div className="flex items-center gap-2.5 min-w-0 flex-1 md:flex-none">
           <button
             type="button"
             onClick={() => {
               setActiveTab('discover');
               setSearchResults(null);
             }}
-            className="flex items-center gap-2.5 cursor-pointer group"
+            aria-label="律动黑胶首页"
+            className="hidden md:flex items-center gap-2.5 cursor-pointer group shrink-0"
           >
             <div className="w-9 h-9 rounded-full bg-[#1ED760] flex items-center justify-center text-black shadow-md group-hover:scale-105 transition-transform">
               <svg viewBox="0 0 24 24" className="w-5 h-5 fill-current" aria-hidden="true">
                 <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm4.58 14.42c-.18.3-.56.4-.86.21-2.36-1.44-5.32-1.77-8.82-.97-.34.08-.68-.13-.76-.47-.08-.34.13-.68.47-.76 3.83-.88 7.11-.5 9.76 1.12.3.18.4.57.21.87zm1.22-2.72c-.23.37-.71.49-1.08.26-2.7-1.66-6.82-2.14-10.01-1.17-.42.13-.86-.11-.99-.52-.13-.42.11-.86.52-.99 3.65-1.11 8.19-.57 11.3 1.34.37.23.49.71.26 1.08zm.11-2.83c-3.24-1.92-8.58-2.1-11.67-1.16-.5.15-1.02-.13-1.17-.62-.15-.5.13-1.02.62-1.17 3.55-1.08 9.45-.87 13.18 1.35.45.27.6.85.33 1.3-.27.44-.85.59-1.29.3z" />
               </svg>
             </div>
-            <span className="hidden sm:inline text-base font-extrabold tracking-tight text-white whitespace-nowrap">
+            <span className="text-base font-extrabold tracking-tight text-white whitespace-nowrap">
               律动黑胶
             </span>
           </button>
+
+          {/* Mobile avatar -> slide-out drawer (Spotify native pattern) */}
+          <button
+            type="button"
+            onClick={() => setMobileDrawerOpen(true)}
+            aria-label="打开账号与工具抽屉"
+            className="md:hidden w-9 h-9 rounded-full shrink-0 bg-gradient-to-br from-[#450af5] via-[#7c3aed] to-[#1ED760] ring-1 ring-white/15 flex items-center justify-center active:scale-95 transition-transform cursor-pointer shadow-md"
+          >
+            <User className="w-4 h-4 text-white" />
+          </button>
+
+          {/* Mobile: horizontal category pills right next to the avatar */}
+          <div className="md:hidden flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            {activeTab === 'discover' ? (
+              GENRE_FILTERS.map((genre) => {
+                const active = selectedGenre === genre;
+                return (
+                  <button
+                    key={genre}
+                    type="button"
+                    onClick={() => {
+                      setSelectedGenre(genre);
+                      setSelectedAlbum(null);
+                      if (genre === '推荐电台') setRadioSeed((s) => s + 1);
+                    }}
+                    data-pill-active={active ? 'true' : undefined}
+                    className={`h-8 px-3 rounded-full text-[11px] font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-white text-black'
+                        : 'bg-white/[0.09] text-white active:bg-white/[0.18]'
+                    }`}
+                  >
+                    {genre}
+                  </button>
+                );
+              })
+            ) : (
+              <span className="text-base font-extrabold text-white truncate">
+                {activeTab === 'search'
+                  ? '搜索'
+                  : activeTab === 'library'
+                  ? '你的音乐库'
+                  : activeTab === 'playlists'
+                  ? '我的歌单'
+                  : '离线音乐'}
+              </span>
+            )}
+          </div>
 
           <button
             type="button"
@@ -787,7 +1044,7 @@ export default function App() {
             }}
             aria-label="首页"
             title="首页"
-            className={`hidden md:flex w-11 h-11 rounded-full items-center justify-center transition-colors cursor-pointer ${
+            className={`hidden md:flex w-11 h-11 rounded-full items-center justify-center transition-colors cursor-pointer shrink-0 ${
               activeTab === 'discover' && searchResults === null
                 ? 'bg-[#282828] text-white'
                 : 'bg-[#1F1F1F] text-[#B3B3B3] hover:text-white hover:bg-[#2A2A2A]'
@@ -843,18 +1100,49 @@ export default function App() {
           </button>
         </form>
 
-        {/* Right: Single Primary Action + PWA Install */}
-        <div className="flex items-center gap-2.5 shrink-0">
-          <div className="hidden sm:block">
+        {/* Desktop Right: App Download / Check Update + Wishlist + Import */}
+        <div className="hidden md:flex items-center gap-2.5 shrink-0 ml-auto">
+          <div className="hidden lg:block">
             <PWAInstallButton compact />
           </div>
+          {typeof window !== 'undefined' && (window as unknown as {VinyPulseNative?: {checkForUpdate?: () => void}}).VinyPulseNative ? (
+            <button
+              type="button"
+              onClick={() =>
+                (window as unknown as {VinyPulseNative?: {checkForUpdate?: () => void}}).VinyPulseNative?.checkForUpdate?.()
+              }
+              className="min-h-[36px] sm:min-h-[40px] inline-flex items-center gap-1.5 rounded-full border border-[#1ED760]/60 hover:border-[#1ED760] text-[#1ED760] px-2.5 sm:px-3.5 py-1.5 text-xs sm:text-sm font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+              <span>检查更新</span>
+            </button>
+          ) : (
+            <a
+              href="/downloads/vinypulse-latest.apk"
+              download="VinyPulse-v1.0.0.apk"
+              className="min-h-[36px] sm:min-h-[40px] inline-flex items-center gap-1.5 rounded-full border border-[#1ED760]/60 hover:border-[#1ED760] text-[#1ED760] px-2.5 sm:px-3.5 py-1.5 text-xs sm:text-sm font-bold transition-colors whitespace-nowrap shrink-0"
+            >
+              <Smartphone className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+              <span className="hidden sm:inline">下载安卓 App</span>
+              <span className="sm:hidden">App</span>
+            </a>
+          )}
+          <button
+            type="button"
+            onClick={() => setWishlistModalOpen(true)}
+            className="min-h-[36px] sm:min-h-[40px] inline-flex items-center gap-1.5 rounded-full border border-white/25 hover:border-white text-white px-2.5 sm:px-3.5 py-1.5 text-xs sm:text-sm font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <ListMusic className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 text-[#1ED760]" />
+            <span>心愿单</span>
+          </button>
           <button
             type="button"
             onClick={() => setScanModalOpen(true)}
-            className="min-h-[40px] inline-flex items-center gap-2 rounded-full bg-white text-black px-4 py-2 text-xs sm:text-sm font-bold hover:scale-[1.03] transition-transform active:scale-[0.98] whitespace-nowrap shrink-0 cursor-pointer"
+            className="min-h-[36px] sm:min-h-[40px] inline-flex items-center gap-1.5 rounded-full bg-white text-black px-3 sm:px-4 py-1.5 text-xs sm:text-sm font-bold hover:scale-[1.03] transition-transform active:scale-[0.98] whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <FolderSearch className="w-4 h-4 shrink-0" />
-            <span>导入音频</span>
+            <FolderSearch className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+            <span className="hidden sm:inline">导入音频</span>
+            <span className="sm:hidden">导入</span>
           </button>
         </div>
       </header>
@@ -1066,11 +1354,11 @@ export default function App() {
           />
 
           <div className="relative z-10 px-4 sm:px-6 pt-5 pb-32 md:pb-8 space-y-8">
-            {/* Mobile Inline Search Box when on Discover or Search */}
-            {(activeTab === 'search' || activeTab === 'discover') && (
+            {/* Mobile Big Search Box (搜索页顶部) */}
+            {activeTab === 'search' && (
               <form
                 onSubmit={handleSearchSubmit}
-                className="flex md:hidden items-center gap-2 h-11 rounded-md bg-white text-black px-3"
+                className="flex md:hidden items-center gap-2.5 h-12 rounded-full bg-white text-black px-4 shadow-lg shadow-black/40"
               >
                 <Search className="w-5 h-5 text-black/70 shrink-0" />
                 <input
@@ -1081,7 +1369,7 @@ export default function App() {
                     if (!e.target.value.trim()) setSearchResults(null);
                   }}
                   placeholder="想听什么？搜索歌曲、艺人或本地无损..."
-                  className="flex-1 bg-transparent text-sm font-medium text-black placeholder:text-black/60 focus:outline-none min-w-0"
+                  className="flex-1 bg-transparent text-[15px] font-semibold text-black placeholder:text-black/50 placeholder:font-normal focus:outline-none min-w-0"
                 />
                 {searchQuery && (
                   <button
@@ -1091,7 +1379,7 @@ export default function App() {
                       setSearchResults(null);
                     }}
                     aria-label="清空"
-                    className="w-8 h-8 flex items-center justify-center text-black/70"
+                    className="w-8 h-8 flex items-center justify-center text-black/70 cursor-pointer"
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -1102,8 +1390,8 @@ export default function App() {
             {/* VIEW 1: SPOTIFY HOME (DISCOVER) */}
             {activeTab === 'discover' && (
               <>
-                {/* Sticky-feel Category Filter Pills */}
-                <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                {/* Sticky-feel Category Filter Pills (desktop only — mobile 已移到顶部栏) */}
+                <div className="hidden md:flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
                   {GENRE_FILTERS.map((genre) => {
                     const active = selectedGenre === genre;
                     return (
@@ -1112,7 +1400,8 @@ export default function App() {
                         type="button"
                         onClick={() => {
                           setSelectedGenre(genre);
-                          void loadDiscover(genre);
+                          setSelectedAlbum(null);
+                          if (genre === '推荐电台') setRadioSeed((s) => s + 1);
                         }}
                         className={`min-h-[34px] px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                           active
@@ -1135,7 +1424,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => {
-                        const pool = recommendations.length > 0 ? recommendations : audiusTracks;
+                        const pool = recommendations.length > 0 ? recommendations : serverTracks;
                         if (pool[0]) void playTrack(pool[0], pool);
                       }}
                       className="min-h-[38px] inline-flex items-center gap-2 rounded-full bg-[#1ED760] hover:bg-[#1FDF64] text-black px-4 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 hover:scale-[1.03] transition-transform cursor-pointer"
@@ -1145,7 +1434,7 @@ export default function App() {
                     </button>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  <div className="grid grid-cols-2 lg:grid-cols-3 gap-2 sm:gap-2.5">
                     {/* Quick Pick 1: Liked Songs */}
                     <div className="group flex items-center gap-3 rounded-md bg-white/[0.08] hover:bg-white/[0.16] transition-colors overflow-hidden pr-3">
                       <button
@@ -1156,7 +1445,7 @@ export default function App() {
                         }}
                         className="flex-1 min-w-0 flex items-center gap-3 text-left cursor-pointer"
                       >
-                        <div className="w-14 h-14 sm:w-16 sm:h-16 bg-gradient-to-br from-[#450af5] via-[#7c3aed] to-[#c4efd9] flex items-center justify-center shrink-0">
+                        <div className="w-12 h-12 sm:w-16 sm:h-16 bg-gradient-to-br from-[#450af5] via-[#7c3aed] to-[#c4efd9] flex items-center justify-center shrink-0">
                           <Heart className="w-6 h-6 text-white fill-white" />
                         </div>
                         <span className="text-sm font-bold text-white truncate">我喜欢的音乐</span>
@@ -1172,7 +1461,7 @@ export default function App() {
                           }
                         }}
                         aria-label="播放我喜欢的音乐"
-                        className="w-10 h-10 rounded-full bg-[#1ED760] text-black flex items-center justify-center shadow-lg opacity-0 group-hover:opacity-100 transition-all hover:scale-105 shrink-0 cursor-pointer"
+                        className="hidden sm:flex w-10 h-10 rounded-full bg-[#1ED760] text-black items-center justify-center shadow-lg opacity-0 group-hover:opacity-100 transition-all hover:scale-105 shrink-0 cursor-pointer"
                       >
                         <Play className="w-4 h-4 fill-current ml-0.5" />
                       </button>
@@ -1188,10 +1477,10 @@ export default function App() {
                         }}
                         className="flex-1 min-w-0 flex items-center gap-3 text-left cursor-pointer"
                       >
-                        <div className="w-14 h-14 sm:w-16 sm:h-16 bg-gradient-to-br from-[#0E7490] to-[#1ED760]/70 flex items-center justify-center shrink-0">
+                        <div className="w-12 h-12 sm:w-16 sm:h-16 bg-gradient-to-br from-[#0E7490] to-[#1ED760]/70 flex items-center justify-center shrink-0">
                           <Server className="w-6 h-6 text-white" />
                         </div>
-                        <span className="text-sm font-bold text-white truncate">个人云服务器曲库</span>
+                        <span className="text-sm font-bold text-white truncate">云端曲库</span>
                       </button>
                       <button
                         type="button"
@@ -1203,7 +1492,7 @@ export default function App() {
                           }
                         }}
                         aria-label="播放个人云服务器曲库"
-                        className="w-10 h-10 rounded-full bg-[#1ED760] text-black flex items-center justify-center shadow-lg opacity-0 group-hover:opacity-100 transition-all hover:scale-105 shrink-0 cursor-pointer"
+                        className="hidden sm:flex w-10 h-10 rounded-full bg-[#1ED760] text-black items-center justify-center shadow-lg opacity-0 group-hover:opacity-100 transition-all hover:scale-105 shrink-0 cursor-pointer"
                       >
                         <Play className="w-4 h-4 fill-current ml-0.5" />
                       </button>
@@ -1219,14 +1508,14 @@ export default function App() {
                           type="button"
                           onClick={() => {
                             setSelectedGenre(mix.genre);
-                            void loadDiscover(mix.genre);
+                            if (mix.genre === '推荐电台') setRadioSeed((s) => s + 1);
                           }}
                           className="flex-1 min-w-0 flex items-center gap-3 text-left cursor-pointer"
                         >
                           <img
                             src={mix.cover}
                             alt={mix.title}
-                            className="w-14 h-14 sm:w-16 sm:h-16 object-cover shrink-0"
+                            className="w-12 h-12 sm:w-16 sm:h-16 object-cover shrink-0"
                           />
                           <span className="text-sm font-bold text-white truncate">{mix.title}</span>
                         </button>
@@ -1234,10 +1523,10 @@ export default function App() {
                           type="button"
                           onClick={() => {
                             setSelectedGenre(mix.genre);
-                            void loadDiscover(mix.genre);
+                            if (mix.genre === '推荐电台') setRadioSeed((s) => s + 1);
                           }}
                           aria-label={`播放 ${mix.title}`}
-                          className="w-10 h-10 rounded-full bg-[#1ED760] text-black flex items-center justify-center shadow-lg opacity-0 group-hover:opacity-100 transition-all hover:scale-105 shrink-0 cursor-pointer"
+                          className="hidden sm:flex w-10 h-10 rounded-full bg-[#1ED760] text-black items-center justify-center shadow-lg opacity-0 group-hover:opacity-100 transition-all hover:scale-105 shrink-0 cursor-pointer"
                         >
                           <Play className="w-4 h-4 fill-current ml-0.5" />
                         </button>
@@ -1251,10 +1540,10 @@ export default function App() {
                         onClick={() => setActiveTab('offline')}
                         className="flex-1 min-w-0 flex items-center gap-3 text-left cursor-pointer"
                       >
-                        <div className="w-14 h-14 sm:w-16 sm:h-16 bg-gradient-to-br from-[#064e3b] to-[#10b981] flex items-center justify-center shrink-0">
+                        <div className="w-12 h-12 sm:w-16 sm:h-16 bg-gradient-to-br from-[#064e3b] to-[#10b981] flex items-center justify-center shrink-0">
                           <HardDriveDownload className="w-6 h-6 text-white" />
                         </div>
-                        <span className="text-sm font-bold text-white truncate">离线已下载 ({offlineTracks.length})</span>
+                        <span className="text-sm font-bold text-white truncate">离线缓存 ({offlineTracks.length})</span>
                       </button>
                       <button
                         type="button"
@@ -1266,7 +1555,7 @@ export default function App() {
                           }
                         }}
                         aria-label="播放离线曲库"
-                        className="w-10 h-10 rounded-full bg-[#1ED760] text-black flex items-center justify-center shadow-lg opacity-0 group-hover:opacity-100 transition-all hover:scale-105 shrink-0 cursor-pointer"
+                        className="hidden sm:flex w-10 h-10 rounded-full bg-[#1ED760] text-black items-center justify-center shadow-lg opacity-0 group-hover:opacity-100 transition-all hover:scale-105 shrink-0 cursor-pointer"
                       >
                         <Play className="w-4 h-4 fill-current ml-0.5" />
                       </button>
@@ -1275,7 +1564,7 @@ export default function App() {
                 </section>
 
                 {/* Spotify Square Card Shelf: Made For You */}
-                {recommendations.length > 0 && (
+                {shelfRecommendations.length > 0 && (
                   <section className="space-y-4">
                     <div className="flex items-baseline justify-between gap-4">
                       <h2 className="text-xl font-bold text-white">为你打造 · 每日推荐</h2>
@@ -1284,14 +1573,14 @@ export default function App() {
                       </span>
                     </div>
 
-                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
-                      {recommendations.slice(0, 5).map((track) => {
+                    <div className="shelf flex md:grid md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 sm:gap-4 overflow-x-auto md:overflow-visible no-scrollbar -mx-3 px-3 md:mx-0 md:px-0 pb-1">
+                      {shelfRecommendations.slice(0, 5).map((track) => {
                         const active = currentTrack?.id === track.id;
                         return (
                           <div
                             key={track.id}
-                            onClick={() => void playTrack(track, recommendations)}
-                            className="group bg-[#181818] hover:bg-[#282828] p-3.5 rounded-lg transition-colors cursor-pointer"
+                            onClick={() => void playTrack(track, shelfRecommendations)}
+                            className="w-[38vw] sm:w-[29vw] md:w-auto shrink-0 snap-start group bg-[#181818] hover:bg-[#282828] p-3 sm:p-3.5 rounded-lg transition-colors cursor-pointer"
                           >
                             <div className="relative aspect-square rounded-md overflow-hidden shadow-[0_8px_24px_rgba(0,0,0,0.5)] mb-3">
                               <CoverArt src={track.artwork} alt={track.title} className="w-full h-full" size="lg" />
@@ -1302,7 +1591,7 @@ export default function App() {
                                   if (active) {
                                     void togglePlayPause();
                                   } else {
-                                    void playTrack(track, recommendations);
+                                    void playTrack(track, shelfRecommendations);
                                   }
                                 }}
                                 aria-label={`播放 ${track.title}`}
@@ -1336,29 +1625,124 @@ export default function App() {
                   </section>
                 )}
 
-                {/* Open-Source Trending Tracks Table */}
+                {/* Personal Albums Grid (when 个人专辑 selected) */}
+                {selectedGenre === '个人专辑' && albumCollections.length > 0 && (
+                  <section className="space-y-4">
+                    <div className="flex items-center justify-between gap-4">
+                      <div className="flex items-baseline gap-3">
+                        <h2 className="text-xl font-bold text-white">个人专辑</h2>
+                        <span className="text-xs text-[#B3B3B3]">共 {albumCollections.length} 张专辑</span>
+                      </div>
+                      {selectedAlbum && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedAlbum(null)}
+                          className="text-xs font-bold text-[#1ED760] hover:underline cursor-pointer"
+                        >
+                          查看全部专辑曲目
+                        </button>
+                      )}
+                    </div>
+                    <div className="shelf flex md:grid md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 sm:gap-4 overflow-x-auto md:overflow-visible no-scrollbar -mx-3 px-3 md:mx-0 md:px-0 pb-1">
+                      {albumCollections.map((alb) => {
+                        const active = selectedAlbum === alb.album;
+                        return (
+                          <div
+                            key={alb.album}
+                            onClick={() => setSelectedAlbum(active ? null : alb.album)}
+                            className={`group p-3.5 rounded-lg transition-colors cursor-pointer ${
+                              active ? 'bg-[#282828] ring-1 ring-[#1ED760]' : 'bg-[#181818] hover:bg-[#282828]'
+                            } w-[38vw] sm:w-[29vw] md:w-auto shrink-0 snap-start`}
+                          >
+                            <div className="relative aspect-square rounded-md overflow-hidden shadow-[0_8px_24px_rgba(0,0,0,0.5)] mb-3">
+                              <CoverArt src={alb.cover} alt={alb.album} className="w-full h-full" size="lg" />
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSelectedAlbum(alb.album);
+                                  if (alb.tracks[0]) void playTrack(alb.tracks[0], alb.tracks);
+                                }}
+                                aria-label={`播放专辑 ${alb.album}`}
+                                className="absolute bottom-2 right-2 w-11 h-11 rounded-full bg-[#1ED760] hover:bg-[#1FDF64] text-black flex items-center justify-center shadow-xl transition-all hover:scale-105 opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0 cursor-pointer"
+                              >
+                                <Play className="w-5 h-5 fill-current ml-0.5" />
+                              </button>
+                            </div>
+                            <p className={`text-sm font-bold truncate ${active ? 'text-[#1ED760]' : 'text-white'}`}>
+                              {alb.album}
+                            </p>
+                            <p className="mt-1 text-xs text-[#B3B3B3] truncate">
+                              {alb.artist} · {alb.tracks.length} 首
+                            </p>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                )}
+
+                {/* Cloud Library Curated / Filtered Tracks */}
                 <section className="space-y-3">
-                  <div className="flex items-baseline justify-between gap-4">
-                    <h2 className="text-xl font-bold text-white">
-                      开源热门单曲 {selectedGenre !== '全部' ? `· ${selectedGenre}` : ''}
-                    </h2>
-                    <span className="text-xs text-[#B3B3B3]">Audius 免版权实时热榜</span>
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="flex items-baseline gap-3">
+                      <h2 className="text-xl font-bold text-white">
+                        {selectedGenre === '个人专辑' && selectedAlbum ? `专辑 · ${selectedAlbum}` : selectedGenre === '全部' ? '云端曲库精选' : selectedGenre}
+                      </h2>
+                      <span className="text-xs text-[#B3B3B3]">
+                        共 {discoverFilteredTracks.length} 首
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {selectedGenre === '推荐电台' && discoverFilteredTracks.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRadioSeed((s) => s + 1);
+                            if (discoverFilteredTracks[0]) {
+                              void playTrack(discoverFilteredTracks[0], discoverFilteredTracks);
+                            }
+                          }}
+                          className="min-h-[32px] inline-flex items-center gap-1.5 rounded-full bg-white/10 hover:bg-white/20 px-3 py-1 text-xs font-bold text-white cursor-pointer"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>换一批连播</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setWishlistModalOpen(true)}
+                        className="min-h-[32px] inline-flex items-center gap-1.5 rounded-full border border-white/20 hover:border-[#1ED760] px-3 py-1 text-xs font-bold text-[#1ED760] cursor-pointer"
+                      >
+                        <ListMusic className="w-3.5 h-3.5" />
+                        <span>心愿单添歌</span>
+                      </button>
+                    </div>
                   </div>
 
-                  {discoverLoading ? (
+                  {discoverLoading && serverTracks.length === 0 ? (
                     <div className="rounded-lg bg-[#181818] p-12 flex items-center justify-center gap-2 text-sm text-[#B3B3B3]">
                       <Loader2 className="w-4 h-4 animate-spin text-[#1ED760]" />
                       <span>正在加载曲库...</span>
                     </div>
-                  ) : audiusTracks.length === 0 ? (
-                    <div className="rounded-lg bg-[#181818] p-8 text-center text-sm text-[#B3B3B3]">
-                      在线曲库暂不可达，请前往「音乐库」或「离线」播放本地与云服务器歌曲。
+                  ) : discoverFilteredTracks.length === 0 ? (
+                    <div className="rounded-lg bg-[#181818] p-8 text-center space-y-3">
+                      <p className="text-sm text-[#B3B3B3]">
+                        当前「{selectedGenre}」分类暂无曲目，可以通过心愿单自动抓取或上传音频。
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setWishlistModalOpen(true)}
+                        className="min-h-[36px] px-4 rounded-full bg-[#1ED760] text-black text-xs font-bold cursor-pointer"
+                      >
+                        去心愿单添歌
+                      </button>
                     </div>
                   ) : (
                     <div>
                       {renderTrackTableHeader()}
                       <div className="space-y-0.5">
-                        {audiusTracks.map((track, idx) => (
+                        {discoverFilteredTracks.map((track, idx) => (
                           <TrackRow
                             key={track.id}
                             track={track}
@@ -1368,10 +1752,13 @@ export default function App() {
                             isLiked={likedSet.has(track.id)}
                             isOfflineCached={offlineIdsSet.has(track.id)}
                             downloadProgress={downloadProgressMap[track.id]}
-                            onPlay={(t) => void playTrack(t, audiusTracks)}
+                            onPlay={(t) => void playTrack(t, discoverFilteredTracks)}
                             onToggleLike={(t) => void handleToggleLike(t)}
                             onDownloadOffline={(t) => void handleDownloadOffline(t)}
                             onAddToPlaylist={(t) => setPlaylistTargetTrack(t)}
+                            resolvedCategory={classifyTrack(track)}
+                            categoryOptions={TRACK_CATEGORIES}
+                            onChangeCategory={(t, cat) => void handleChangeTrackCategory(t, cat)}
                           />
                         ))}
                       </div>
@@ -1379,30 +1766,41 @@ export default function App() {
                   )}
                 </section>
 
-                {/* Internet Archive Public Domain Lossless FLAC */}
-                {archiveTracks.length > 0 && (
-                  <section className="space-y-3">
-                    <div className="flex items-baseline justify-between gap-4">
-                      <h2 className="text-xl font-bold text-white">公共领域无损典藏</h2>
-                      <span className="text-xs text-[#B3B3B3]">Internet Archive · FLAC / MP3</span>
+                {/* Artist Collections / Personal Radio */}
+                {shelfArtistCollections.length > 0 && (
+                  <section className="space-y-4">
+                    <div className="flex items-baseline justify-between gap-3">
+                      <h2 className="text-lg sm:text-xl font-bold text-white whitespace-nowrap">
+                        歌手精选集 · 私人电台
+                      </h2>
+                      <span className="hidden sm:inline text-xs text-[#B3B3B3] shrink-0">
+                        点击歌手卡片即可连播该歌手全部曲目
+                      </span>
                     </div>
-                    {renderTrackTableHeader()}
-                    <div className="space-y-0.5">
-                      {archiveTracks.map((track, idx) => (
-                        <TrackRow
-                          key={track.id}
-                          track={track}
-                          index={idx}
-                          isCurrent={currentTrack?.id === track.id}
-                          isPlaying={isPlaying}
-                          isLiked={likedSet.has(track.id)}
-                          isOfflineCached={offlineIdsSet.has(track.id)}
-                          downloadProgress={downloadProgressMap[track.id]}
-                          onPlay={(t) => void playTrack(t, archiveTracks)}
-                          onToggleLike={(t) => void handleToggleLike(t)}
-                          onDownloadOffline={(t) => void handleDownloadOffline(t)}
-                          onAddToPlaylist={(t) => setPlaylistTargetTrack(t)}
-                        />
+                    <div className="shelf flex md:grid md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 sm:gap-4 overflow-x-auto md:overflow-visible no-scrollbar -mx-3 px-3 md:mx-0 md:px-0 pb-1">
+                      {shelfArtistCollections.map((col) => (
+                        <div
+                          key={col.artist}
+                          onClick={() => void playTrack(col.tracks[0], col.tracks)}
+                          className="w-[38vw] sm:w-[29vw] md:w-auto shrink-0 snap-start group bg-[#181818] hover:bg-[#282828] p-3 sm:p-3.5 rounded-lg transition-colors cursor-pointer"
+                        >
+                          <div className="relative aspect-square rounded-md overflow-hidden shadow-[0_8px_24px_rgba(0,0,0,0.5)] mb-3">
+                            <CoverArt src={col.cover} alt={col.artist} className="w-full h-full" size="lg" />
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void playTrack(col.tracks[0], col.tracks);
+                              }}
+                              aria-label={`播放 ${col.artist}`}
+                              className="absolute bottom-2 right-2 w-11 h-11 rounded-full bg-[#1ED760] hover:bg-[#1FDF64] text-black flex items-center justify-center shadow-xl transition-all hover:scale-105 opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0 cursor-pointer"
+                            >
+                              <Play className="w-5 h-5 fill-current ml-0.5" />
+                            </button>
+                          </div>
+                          <p className="text-sm font-bold text-white truncate">{col.artist}</p>
+                          <p className="mt-1 text-xs text-[#B3B3B3]">精选 {col.tracks.length} 首曲目</p>
+                        </div>
                       ))}
                     </div>
                   </section>
@@ -1472,24 +1870,34 @@ export default function App() {
                   </div>
                 ) : searchResults === null ? (
                   /* Spotify Browse All Cards when no search entered yet */
-                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-4">
                     {[
-                      {title: '个人云服务器曲库', color: 'from-[#0E7490] to-[#164E63]', action: () => setActiveTab('library')},
-                      {title: '我的播放列表', color: 'from-[#450AF5] to-[#2E1065]', action: () => setActiveTab('playlists')},
-                      {title: '离线无损中心', color: 'from-[#059669] to-[#064E3B]', action: () => setActiveTab('offline')},
-                      {title: 'Electronic 电子', color: 'from-[#E13300] to-[#7C2D12]', action: () => { setSelectedGenre('Electronic'); setActiveTab('discover'); void loadDiscover('Electronic'); }},
-                      {title: 'Lo-Fi 节奏', color: 'from-[#8D67AB] to-[#3B0764]', action: () => { setSelectedGenre('Lo-Fi'); setActiveTab('discover'); void loadDiscover('Lo-Fi'); }},
-                      {title: 'Jazz 爵士', color: 'from-[#1E3264] to-[#0F172A]', action: () => { setSelectedGenre('Jazz'); setActiveTab('discover'); void loadDiscover('Jazz'); }},
-                      {title: 'Acoustic 原声', color: 'from-[#BA5D07] to-[#451A03]', action: () => { setSelectedGenre('Acoustic'); setActiveTab('discover'); void loadDiscover('Acoustic'); }},
-                      {title: 'Classical 古典', color: 'from-[#477D95] to-[#1E293B]', action: () => { setSelectedGenre('Classical'); setActiveTab('discover'); void loadDiscover('Classical'); }},
+                      {title: '个人云服务器曲库', color: 'from-[#0E7490] to-[#164E63]', cover: '/src/assets/images/cover_analog_drift_1797132166952.jpg', action: () => setActiveTab('library')},
+                      {title: '我的播放列表', color: 'from-[#450AF5] to-[#2E1065]', cover: '/src/assets/images/cover_midnight_vinyl_1797132168604.jpg', action: () => setActiveTab('playlists')},
+                      {title: '离线无损中心', color: 'from-[#059669] to-[#064E3B]', cover: '/src/assets/images/cover_acoustic_dawn_1797132167716.jpg', action: () => setActiveTab('offline')},
+                      {title: '个人专辑', color: 'from-[#0F766E] to-[#134E4A]', cover: '/src/assets/images/hero_vinyl_studio_1797132168313.jpg', action: () => { setSelectedGenre('个人专辑'); setSelectedAlbum(null); setActiveTab('discover'); }},
+                      {title: '8090经典歌曲', color: 'from-[#E13300] to-[#7C2D12]', cover: '/src/assets/images/cover_midnight_vinyl_1797132168604.jpg', action: () => { setSelectedGenre('8090经典歌曲'); setActiveTab('discover'); }},
+                      {title: '网络流行', color: 'from-[#8D67AB] to-[#3B0764]', cover: '/src/assets/images/cover_analog_drift_1797132166952.jpg', action: () => { setSelectedGenre('网络流行'); setActiveTab('discover'); }},
+                      {title: '摇滚', color: 'from-[#991B1B] to-[#450A0A]', cover: '/src/assets/images/hero_vinyl_studio_1797132168313.jpg', action: () => { setSelectedGenre('摇滚'); setActiveTab('discover'); }},
+                      {title: '经典英文歌曲', color: 'from-[#1E3264] to-[#0F172A]', cover: '/src/assets/images/cover_acoustic_dawn_1797132167716.jpg', action: () => { setSelectedGenre('经典英文歌曲'); setActiveTab('discover'); }},
+                      {title: '推荐电台 FM', color: 'from-[#BA5D07] to-[#451A03]', cover: '/src/assets/images/cover_analog_drift_1797132166952.jpg', action: () => { setSelectedGenre('推荐电台'); setRadioSeed((s) => s + 1); setActiveTab('discover'); }},
+                      {title: '心愿单抓歌', color: 'from-[#15803D] to-[#14532D]', cover: '/src/assets/images/cover_midnight_vinyl_1797132168604.jpg', action: () => setWishlistModalOpen(true)},
                     ].map((cat) => (
                       <button
                         key={cat.title}
                         type="button"
                         onClick={cat.action}
-                        className={`h-28 sm:h-32 rounded-lg bg-gradient-to-br ${cat.color} p-4 text-left font-extrabold text-base sm:text-lg text-white hover:brightness-110 transition-all cursor-pointer`}
+                        className={`relative overflow-hidden aspect-[16/10] sm:aspect-auto sm:h-32 rounded-xl bg-gradient-to-br ${cat.color} p-3.5 sm:p-4 text-left hover:brightness-110 active:scale-[0.98] transition-all cursor-pointer`}
                       >
-                        {cat.title}
+                        <span className="relative z-10 block max-w-[64%] font-extrabold text-[13px] sm:text-lg leading-snug text-white drop-shadow">
+                          {cat.title}
+                        </span>
+                        <span
+                          aria-hidden="true"
+                          className="absolute -bottom-3 -right-2 w-16 h-16 sm:w-[84px] sm:h-[84px] rotate-[25deg] rounded-md overflow-hidden shadow-2xl shadow-black/60 ring-1 ring-white/10"
+                        >
+                          <img src={cat.cover} alt="" className="w-full h-full object-cover" loading="lazy" />
+                        </span>
                       </button>
                     ))}
                   </div>
@@ -1590,9 +1998,311 @@ export default function App() {
               </section>
             )}
 
-            {/* VIEW 3: SPOTIFY COLLECTION HERO — LOCAL & CLOUD SERVER LIBRARY */}
+            {/* VIEW 3-MOBILE: 紧凑音乐库（筛选胶囊 + 列表/网格切换 + 置顶红心/歌单） */}
             {activeTab === 'library' && (
-              <section className="space-y-6">
+              <section className="md:hidden space-y-4">
+                <div className="flex items-center justify-between gap-3">
+                  <p className="min-w-0 text-[11px] text-[#B3B3B3]">
+                    {serverTracks.length + localTracks.length} 首曲目 · {playlists.length} 个歌单 ·{' '}
+                    {offlineTracks.length} 首已下载
+                  </p>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setLibraryView('grid')}
+                      aria-label="网格视图"
+                      className={`w-9 h-9 rounded-full flex items-center justify-center cursor-pointer ${
+                        libraryView === 'grid' ? 'bg-white/[0.14] text-white' : 'text-[#B3B3B3]'
+                      }`}
+                    >
+                      <LayoutGrid className="w-[18px] h-[18px]" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setLibraryView('list')}
+                      aria-label="列表视图"
+                      className={`w-9 h-9 rounded-full flex items-center justify-center cursor-pointer ${
+                        libraryView === 'list' ? 'bg-white/[0.14] text-white' : 'text-[#B3B3B3]'
+                      }`}
+                    >
+                      <List className="w-[18px] h-[18px]" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCreatePlaylistOpen(true)}
+                      aria-label="新建歌单"
+                      className="w-9 h-9 rounded-full flex items-center justify-center text-white cursor-pointer"
+                    >
+                      <Plus className="w-5 h-5" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* 筛选胶囊 */}
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar -mx-4 px-4">
+                  {(
+                    [
+                      {id: 'all', label: '全部'},
+                      {id: 'playlists', label: '歌单'},
+                      {id: 'artists', label: '艺人'},
+                      {id: 'albums', label: '专辑'},
+                      {id: 'downloaded', label: '已下载'},
+                    ] as const
+                  ).map((chip) => (
+                    <button
+                      key={chip.id}
+                      type="button"
+                      onClick={() => setMobileLibFilter(chip.id)}
+                      className={`h-8 px-3.5 rounded-full text-[11px] font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                        mobileLibFilter === chip.id
+                          ? 'bg-white text-black'
+                          : 'bg-white/[0.09] text-white active:bg-white/[0.18]'
+                      }`}
+                    >
+                      {chip.label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* 歌单 / 置顶红心 */}
+                {(mobileLibFilter === 'all' || mobileLibFilter === 'playlists') && (
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between">
+                      <h2 className="text-sm font-bold text-white">
+                        {mobileLibFilter === 'playlists' ? '歌单' : '置顶与歌单'}
+                      </h2>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMobileLibFilter('playlists');
+                        }}
+                        className="text-[11px] font-bold text-[#B3B3B3] cursor-pointer"
+                      >
+                        共 {playlists.length} 个
+                      </button>
+                    </div>
+
+                    {libraryView === 'grid' ? (
+                      <div className="grid grid-cols-2 gap-x-3 gap-y-4">
+                        {mobileLibraryItems.map((item) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedPlaylistId(item.id);
+                              setActiveTab('playlists');
+                            }}
+                            className="text-left cursor-pointer active:opacity-80"
+                          >
+                            <div className="relative aspect-square rounded-md overflow-hidden mb-2 shadow-lg shadow-black/40">
+                              {item.isFav ? (
+                                <div className="w-full h-full bg-gradient-to-br from-[#450af5] via-[#7c3aed] to-[#c4efd9] flex items-center justify-center">
+                                  <Heart className="w-8 h-8 text-white fill-white" />
+                                </div>
+                              ) : (
+                                <CoverArt
+                                  src={item.cover}
+                                  alt={item.name}
+                                  className="w-full h-full"
+                                  size="lg"
+                                />
+                              )}
+                            </div>
+                            <p className="text-xs font-bold text-white truncate">{item.name}</p>
+                            <p className="mt-0.5 text-[11px] text-[#B3B3B3] truncate">{item.meta}</p>
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="space-y-1">
+                        {mobileLibraryItems.map((item) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedPlaylistId(item.id);
+                              setActiveTab('playlists');
+                            }}
+                            className="w-full flex items-center gap-3 py-1.5 text-left rounded-md active:bg-white/[0.08] cursor-pointer"
+                          >
+                            <div className="w-14 h-14 rounded-md overflow-hidden shrink-0">
+                              {item.isFav ? (
+                                <div className="w-full h-full bg-gradient-to-br from-[#450af5] via-[#7c3aed] to-[#c4efd9] flex items-center justify-center">
+                                  <Heart className="w-5 h-5 text-white fill-white" />
+                                </div>
+                              ) : (
+                                <CoverArt src={item.cover} alt={item.name} className="w-full h-full" size="md" />
+                              )}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <p className="text-sm font-bold text-white truncate">{item.name}</p>
+                              <p className="mt-0.5 text-[11px] text-[#B3B3B3] truncate">{item.meta}</p>
+                            </div>
+                            <ChevronRight className="w-4 h-4 text-[#7C7C7C] shrink-0" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* 艺人 */}
+                {mobileLibFilter === 'artists' && (
+                  <div className="space-y-3">
+                    <h2 className="text-sm font-bold text-white">艺人 · {artistCollections.length}</h2>
+                    {artistCollections.length === 0 ? (
+                      <p className="text-xs text-[#B3B3B3] py-8 text-center">曲库中暂无艺人信息</p>
+                    ) : libraryView === 'grid' ? (
+                      <div className="grid grid-cols-2 gap-x-3 gap-y-5">
+                        {artistCollections.map((a) => (
+                          <button
+                            key={a.artist}
+                            type="button"
+                            onClick={() => {
+                              setSearchQuery(a.artist);
+                              void runSearch(a.artist, 'artist');
+                              setActiveTab('search');
+                            }}
+                            className="text-left cursor-pointer active:opacity-80"
+                          >
+                            <div className="aspect-square rounded-full overflow-hidden mb-2 shadow-lg shadow-black/40">
+                              <CoverArt src={a.cover} alt={a.artist} className="w-full h-full" size="lg" />
+                            </div>
+                            <p className="text-xs font-bold text-white truncate">{a.artist}</p>
+                            <p className="mt-0.5 text-[11px] text-[#B3B3B3]">艺人 · {a.tracks.length} 首</p>
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="space-y-1">
+                        {artistCollections.map((a) => (
+                          <button
+                            key={a.artist}
+                            type="button"
+                            onClick={() => {
+                              setSearchQuery(a.artist);
+                              void runSearch(a.artist, 'artist');
+                              setActiveTab('search');
+                            }}
+                            className="w-full flex items-center gap-3 py-1.5 text-left rounded-md active:bg-white/[0.08] cursor-pointer"
+                          >
+                            <div className="w-12 h-12 rounded-full overflow-hidden shrink-0">
+                              <CoverArt src={a.cover} alt={a.artist} className="w-full h-full" size="sm" />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <p className="text-sm font-bold text-white truncate">{a.artist}</p>
+                              <p className="mt-0.5 text-[11px] text-[#B3B3B3]">艺人 · {a.tracks.length} 首</p>
+                            </div>
+                            <ChevronRight className="w-4 h-4 text-[#7C7C7C] shrink-0" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* 专辑 */}
+                {mobileLibFilter === 'albums' && (
+                  <div className="space-y-3">
+                    <h2 className="text-sm font-bold text-white">专辑 · {albumCollections.length}</h2>
+                    {albumCollections.length === 0 ? (
+                      <p className="text-xs text-[#B3B3B3] py-8 text-center">曲库中暂无专辑信息</p>
+                    ) : libraryView === 'grid' ? (
+                      <div className="grid grid-cols-2 gap-x-3 gap-y-5">
+                        {albumCollections.map((alb) => (
+                          <button
+                            key={alb.album}
+                            type="button"
+                            onClick={() => {
+                              setSelectedGenre('个人专辑');
+                              setSelectedAlbum(alb.album);
+                              setActiveTab('discover');
+                            }}
+                            className="text-left cursor-pointer active:opacity-80"
+                          >
+                            <div className="aspect-square rounded-md overflow-hidden mb-2 shadow-lg shadow-black/40">
+                              <CoverArt src={alb.cover} alt={alb.album} className="w-full h-full" size="lg" />
+                            </div>
+                            <p className="text-xs font-bold text-white truncate">{alb.album}</p>
+                            <p className="mt-0.5 text-[11px] text-[#B3B3B3] truncate">
+                              {alb.artist} · {alb.tracks.length} 首
+                            </p>
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="space-y-1">
+                        {albumCollections.map((alb) => (
+                          <button
+                            key={alb.album}
+                            type="button"
+                            onClick={() => {
+                              setSelectedGenre('个人专辑');
+                              setSelectedAlbum(alb.album);
+                              setActiveTab('discover');
+                            }}
+                            className="w-full flex items-center gap-3 py-1.5 text-left rounded-md active:bg-white/[0.08] cursor-pointer"
+                          >
+                            <div className="w-12 h-12 rounded overflow-hidden shrink-0">
+                              <CoverArt src={alb.cover} alt={alb.album} className="w-full h-full" size="sm" />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <p className="text-sm font-bold text-white truncate">{alb.album}</p>
+                              <p className="mt-0.5 text-[11px] text-[#B3B3B3] truncate">
+                                {alb.artist} · {alb.tracks.length} 首
+                              </p>
+                            </div>
+                            <ChevronRight className="w-4 h-4 text-[#7C7C7C] shrink-0" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* 已下载 */}
+                {mobileLibFilter === 'downloaded' && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <h2 className="text-sm font-bold text-white">已下载 · {offlineTracks.length}</h2>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('offline')}
+                        className="text-[11px] font-bold text-[#1ED760] cursor-pointer"
+                      >
+                        管理离线
+                      </button>
+                    </div>
+                    {offlineTracks.length === 0 ? (
+                      <p className="text-xs text-[#B3B3B3] py-8 text-center">
+                        还没有离线缓存，长按曲目右侧下载按钮即可缓存到本地
+                      </p>
+                    ) : (
+                      offlineTracks.map((track, idx) => (
+                        <TrackRow
+                          key={track.id}
+                          track={track}
+                          index={idx}
+                          isCurrent={currentTrack?.id === track.id}
+                          isPlaying={isPlaying}
+                          isLiked={likedSet.has(track.id)}
+                          isOfflineCached={offlineIdsSet.has(track.id)}
+                          downloadProgress={downloadProgressMap[track.id]}
+                          onPlay={(t) => void playTrack(t, offlineTracks)}
+                          onToggleLike={(t) => void handleToggleLike(t)}
+                          onDownloadOffline={(t) => void handleDownloadOffline(t)}
+                          onAddToPlaylist={(t) => setPlaylistTargetTrack(t)}
+                        />
+                      ))
+                    )}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {/* VIEW 3: SPOTIFY COLLECTION HERO — LOCAL & CLOUD SERVER LIBRARY (desktop) */}
+            {activeTab === 'library' && (
+              <section className="hidden md:block space-y-6">
                 {/* Spotify Hero Header */}
                 <div className="flex flex-col sm:flex-row sm:items-end gap-6 pb-2">
                   <div className="w-36 h-36 sm:w-48 sm:h-48 rounded-md bg-gradient-to-br from-[#0E7490] via-[#155E75] to-[#1ED760]/70 shadow-[0_12px_48px_rgba(0,0,0,0.65)] flex items-center justify-center shrink-0">
@@ -1647,6 +2357,15 @@ export default function App() {
                     >
                       <FolderSearch className="w-4 h-4" />
                       <span>扫描 / 上传音频</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setWishlistModalOpen(true)}
+                      className="min-h-[40px] inline-flex items-center gap-2 rounded-full border border-[#1ED760]/50 hover:border-[#1ED760] px-4 py-2 text-xs font-bold text-[#1ED760] whitespace-nowrap cursor-pointer"
+                    >
+                      <ListMusic className="w-4 h-4" />
+                      <span>心愿单抓歌</span>
                     </button>
                   </div>
 
@@ -2367,59 +3086,74 @@ export default function App() {
 
       {/* SPOTIFY MOBILE FLOATING MINI-PLAYER + BOTTOM TAB BAR (Aggregate <= 112px) */}
       <div className="md:hidden fixed bottom-0 left-0 right-0 z-40 pointer-events-none">
-        {/* Floating Tinted Mini Player Pill */}
+        {/* Floating Tinted Mini Player Pill — 整条点击上滑展开全屏播放页 */}
         {currentTrack && (
           <div
-            className="pointer-events-auto mx-2 mb-1.5 rounded-lg overflow-hidden shadow-2xl bg-[#1F1F1F]"
+            role="button"
+            tabIndex={0}
+            onClick={() => openStage('cover')}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                openStage('cover');
+              }
+            }}
+            aria-label={`正在播放 ${currentTrack.title}，点击展开全屏播放页`}
+            className="pointer-events-auto mx-2 mb-1.5 rounded-xl overflow-hidden shadow-2xl cursor-pointer active:scale-[0.99] transition-transform"
             style={{
-              background:
-                'linear-gradient(90deg, rgba(var(--accent-rgb), 0.32) 0%, #242424 100%)',
+              backgroundColor: '#1B1B1B',
+              backgroundImage:
+                'linear-gradient(90deg, rgba(var(--accent-rgb), 0.42) 0%, #232323 62%, #1B1B1B 100%)',
             }}
           >
-            <div className="h-[52px] px-2.5 flex items-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => openStage('cover')}
-                className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer"
-              >
-                <div className="w-9 h-9 rounded overflow-hidden shrink-0">
+            <div className="h-[54px] px-2.5 flex items-center gap-2.5">
+              <div className="flex-1 min-w-0 flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded overflow-hidden shrink-0 shadow-md">
                   <CoverArt src={currentTrack.artwork} alt={currentTrack.title} className="w-full h-full" size="sm" />
                 </div>
                 <div className="min-w-0">
                   <p className="text-xs font-bold text-white truncate">{currentTrack.title}</p>
-                  <p className="text-[11px] text-white/75 truncate">{currentTrack.artist}</p>
+                  <p className="text-[11px] text-white/75 truncate">
+                    {isPlaying ? currentTrack.artist : `已暂停 · ${currentTrack.artist}`}
+                  </p>
                 </div>
-              </button>
+              </div>
 
               <button
                 type="button"
-                onClick={() => void handleToggleLike(currentTrack)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void handleToggleLike(currentTrack);
+                }}
                 aria-label="喜欢"
                 className="min-w-[44px] min-h-[44px] flex items-center justify-center text-white cursor-pointer"
               >
                 <Heart
-                  className={`w-4 h-4 ${
+                  className={`w-[18px] h-[18px] ${
                     likedSet.has(currentTrack.id) ? 'text-[#1ED760] fill-[#1ED760]' : ''
                   }`}
                 />
               </button>
               <button
                 type="button"
-                onClick={() => void togglePlayPause()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void togglePlayPause();
+                }}
                 aria-label={isPlaying ? '暂停' : '播放'}
                 className="min-w-[44px] min-h-[44px] flex items-center justify-center text-white cursor-pointer"
               >
                 {isPlaying ? <Pause className="w-5 h-5 fill-current" /> : <Play className="w-5 h-5 fill-current" />}
               </button>
             </div>
-            <div className="h-[2px] w-full bg-white/15">
-              <div className="h-full bg-white" style={{width: `${progressPct}%`}} />
+            <div className="h-[3px] w-full bg-white/20">
+              <div className="h-full bg-white/90 transition-[width] duration-200" style={{width: `${progressPct}%`}} />
             </div>
           </div>
         )}
 
         {/* Spotify 4-Tab Mobile Bottom Bar */}
-        <nav className="pointer-events-auto grid grid-cols-4 h-[54px] bg-gradient-to-t from-black via-black/95 to-black/85 backdrop-blur-md border-t border-white/[0.08]">
+        <nav className="pointer-events-auto grid grid-cols-4 min-h-[54px] pb-safe bg-gradient-to-t from-black via-black/95 to-black/85 backdrop-blur-md border-t border-white/[0.08]">
           {(
             [
               {id: 'discover', label: '首页', Icon: Home},
@@ -2606,6 +3340,192 @@ export default function App() {
         onScanDeviceFiles={(files) => void handleScanDeviceFiles(files)}
         onUploadToServer={(files) => void handleUploadToServer(files)}
         onRescanServer={() => void handleRescanServer()}
+      />
+
+      {/* Spotify Mobile Slide-Out Drawer: 账号 / 最近动态 / 低频工具 */}
+      {mobileDrawerOpen && (
+        <div
+          className="fixed inset-0 z-50 md:hidden bg-black/70 backdrop-blur-sm flex drawer-scrim"
+          onClick={() => setMobileDrawerOpen(false)}
+        >
+          <div
+            className="w-[82vw] max-w-[330px] h-full bg-[#121212] border-r border-white/10 flex flex-col shadow-2xl drawer-panel"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Account head */}
+            <div className="px-4 pt-5 pb-4">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-11 h-11 rounded-full bg-gradient-to-br from-[#450af5] via-[#7c3aed] to-[#1ED760] flex items-center justify-center ring-1 ring-white/20 shrink-0">
+                    <User className="w-5 h-5 text-white" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-sm font-extrabold text-white truncate">本地听众</p>
+                    <p className="text-[11px] text-[#B3B3B3] truncate">律动黑胶 · VinyPulse Hi-Fi</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMobileDrawerOpen(false)}
+                  aria-label="关闭菜单"
+                  className="w-9 h-9 -mr-1 rounded-full flex items-center justify-center text-[#B3B3B3] active:bg-white/10 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto px-3 pb-4">
+              {/* 最近动态 */}
+              <div className="px-1.5 pt-1">
+                <div className="flex items-center gap-1.5 text-[#B3B3B3]">
+                  <History className="w-3.5 h-3.5" />
+                  <p className="text-[11px] font-bold tracking-wide">最近动态</p>
+                </div>
+                <div className="mt-1.5 space-y-0.5">
+                  {recentTracks.length === 0 ? (
+                    <p className="text-xs text-[#7C7C7C] py-2">还没有收听记录</p>
+                  ) : (
+                    recentTracks.map((t) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => {
+                          setMobileDrawerOpen(false);
+                          void playTrack(t, recentTracks);
+                        }}
+                        className="w-full flex items-center gap-2.5 py-1.5 text-left rounded-md active:bg-white/[0.08] cursor-pointer"
+                      >
+                        <div className="w-9 h-9 rounded overflow-hidden shrink-0">
+                          <CoverArt src={t.artwork} alt={t.title} className="w-full h-full" size="sm" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-semibold text-white truncate">{t.title}</p>
+                          <p className="text-[10px] text-[#B3B3B3] truncate">{t.artist}</p>
+                        </div>
+                        <Play className="w-3.5 h-3.5 text-[#1ED760] shrink-0" />
+                      </button>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              <div className="my-3 h-px bg-white/10" />
+
+              {/* 低频工具 */}
+              <div className="space-y-0.5">
+                {[
+                  {
+                    id: 'wishlist',
+                    label: '心愿单抓歌',
+                    Icon: ListMusic,
+                    tone: 'text-[#1ED760]',
+                    run: () => setWishlistModalOpen(true),
+                  },
+                  {
+                    id: 'import',
+                    label: '导入 / 上传音频',
+                    Icon: FolderSearch,
+                    tone: 'text-white/85',
+                    run: () => setScanModalOpen(true),
+                  },
+                  {
+                    id: 'playlists',
+                    label: '我的播放列表',
+                    Icon: Heart,
+                    tone: 'text-white/85',
+                    run: () => setActiveTab('playlists'),
+                  },
+                  {
+                    id: 'library',
+                    label: '个人云服务器曲库',
+                    Icon: Server,
+                    tone: 'text-white/85',
+                    run: () => {
+                      setLibraryFilter('server');
+                      setActiveTab('library');
+                    },
+                  },
+                  {
+                    id: 'offline',
+                    label: '离线下载与缓存',
+                    Icon: HardDriveDownload,
+                    tone: 'text-white/85',
+                    run: () => setActiveTab('offline'),
+                  },
+                  {
+                    id: 'eq',
+                    label: '音效与均衡器',
+                    Icon: Settings,
+                    tone: 'text-white/85',
+                    run: () => {
+                      if (currentTrack) {
+                        openStage('eq');
+                      } else {
+                        showToast('先播放一首歌曲再调节音效');
+                      }
+                    },
+                  },
+                ].map(({id, label, Icon, tone, run}) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => {
+                      setMobileDrawerOpen(false);
+                      run();
+                    }}
+                    className="w-full min-h-[46px] flex items-center gap-3 rounded-lg px-2.5 py-2 text-sm font-semibold text-white active:bg-white/10 text-left cursor-pointer"
+                  >
+                    <Icon className={`w-[18px] h-[18px] ${tone}`} />
+                    <span className="flex-1 min-w-0 truncate">{label}</span>
+                    <ChevronRight className="w-4 h-4 text-[#6A6A6A] shrink-0" />
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Footer: App 更新 / 下载 */}
+            <div
+              className="px-4 pt-3 border-t border-white/10 space-y-2"
+              style={{paddingBottom: 'calc(1rem + env(safe-area-inset-bottom, 0px))'}}
+            >
+              {typeof window !== 'undefined' &&
+              (window as unknown as {VinyPulseNative?: {checkForUpdate?: () => void}}).VinyPulseNative ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileDrawerOpen(false);
+                    (
+                      window as unknown as {VinyPulseNative?: {checkForUpdate?: () => void}}
+                    ).VinyPulseNative?.checkForUpdate?.();
+                  }}
+                  className="w-full min-h-[44px] flex items-center justify-center gap-2 rounded-full bg-[#1ED760] text-black text-sm font-bold active:scale-[0.99] cursor-pointer"
+                >
+                  <RefreshCw className="w-4 h-4" />
+                  <span>检查应用更新</span>
+                </button>
+              ) : (
+                <a
+                  href="/downloads/vinypulse-latest.apk"
+                  download="VinyPulse-v1.0.0.apk"
+                  onClick={() => setMobileDrawerOpen(false)}
+                  className="w-full min-h-[44px] flex items-center justify-center gap-2 rounded-full bg-[#1ED760] text-black text-sm font-bold active:scale-[0.99]"
+                >
+                  <Smartphone className="w-4 h-4" />
+                  <span>下载安卓 App</span>
+                </a>
+              )}
+              <p className="text-center text-[10px] text-[#6A6A6A]">VinyPulse · 律动黑胶</p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <WishlistModal
+        open={wishlistModalOpen}
+        onClose={() => setWishlistModalOpen(false)}
+        onSyncComplete={handleRescanServer}
+        onToast={showToast}
       />
 
       {/* Spotify Toast Notification */}

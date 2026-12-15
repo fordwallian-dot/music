@@ -2,6 +2,17 @@ import type {EQPreset, Track} from '../types/music';
 
 export const EQ_FREQUENCIES = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
 
+/**
+ * 判断 play() 的拒绝是否属于「被新的一次 load / pause 打断」这种正常竞态。
+ * 这类 AbortError 不该当作播放失败暴露给用户（Chrome 会带上 goo.gl/LdLk22 文档链接）。
+ */
+function isBenignInterrupt(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const domErr = err as DOMException;
+  if (domErr.name === 'AbortError') return true;
+  return /interrupted by (a new load request|a call to pause)/i.test(String(domErr.message || ''));
+}
+
 export const EQ_PRESETS: EQPreset[] = [
   {id: 'flat', name: '原音直出', gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]},
   {id: 'vinyl', name: '黑胶暖声', gains: [2.5, 2, 1.5, 0.5, 0, -0.5, -1, 0.5, 1.5, 1]},
@@ -19,6 +30,7 @@ class HiFiAudioEngine {
   private analyser: AnalyserNode | null = null;
   private activeObjectUrl: string | null = null;
   private spectrumData: Uint8Array<ArrayBuffer> | null = null;
+  private loadToken = 0;
 
   constructor() {
     this.audio = new Audio();
@@ -73,6 +85,9 @@ class HiFiAudioEngine {
   async loadAndPlay(track: Track, offlineBlob?: Blob): Promise<void> {
     this.ensureWebAudioPipeline();
 
+    // 每次换源自增，用于判断本次播放是否已被更新的一次点播取代
+    const token = ++this.loadToken;
+
     if (this.activeObjectUrl) {
       URL.revokeObjectURL(this.activeObjectUrl);
       this.activeObjectUrl = null;
@@ -85,14 +100,27 @@ class HiFiAudioEngine {
       this.audio.src = track.streamUrl;
     }
 
-    this.audio.load();
-    await this.audio.play();
+    // 赋值 src 本身就会触发加载，无需再显式 load()；
+    // 少一次 load() 就少一次打断尚未完成的 play() 的机会
+    try {
+      await this.audio.play();
+    } catch (err) {
+      // 被后续换源/暂停打断属于正常竞态，不是真正的播放失败
+      if (token !== this.loadToken || isBenignInterrupt(err)) return;
+      throw err;
+    }
+
+    if (token !== this.loadToken) return;
     this.updateMediaSession(track);
   }
 
   async play(): Promise<void> {
     this.ensureWebAudioPipeline();
-    await this.audio.play();
+    try {
+      await this.audio.play();
+    } catch (err) {
+      if (!isBenignInterrupt(err)) throw err;
+    }
   }
 
   pause(): void {

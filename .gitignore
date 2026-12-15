@@ -10,3 +10,14 @@ coverage/
 .env*
 !.env.example
 
+
+# build output
+server.js
+
+# python caches
+__pycache__/
+*.pyc
+
+# cookie credentials (tracked: README only)
+deploy/cookies/*
+!deploy/cookies/README.md

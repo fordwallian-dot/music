@@ -26,9 +26,18 @@ import {
   saveDb,
   saveUploadedAudio,
   scanServerLibrary,
+  setTrackCategory,
   toggleLikeTrack,
   watchMusicDir,
 } from './server/storage.ts';
+import {
+  addWishlistItem,
+  getWishlistSyncStatus,
+  readWishlist,
+  removeWishlistItem,
+  searchWishlistCandidates,
+  startWishlistSync,
+} from './server/wishlist.ts';
 import type {Playlist, SyncedLyricsResult, Track} from './src/types/music.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -93,6 +102,27 @@ async function startServer() {
   // Initial scan of personal cloud media directory + live directory watcher
   await scanServerLibrary();
   watchMusicDir();
+
+  app.get('/api/app/version', (_req, res) => {
+    const versionFile = path.join(process.cwd(), 'public', 'downloads', 'version.json');
+    if (!fs.existsSync(versionFile)) {
+      res.status(404).json({error: '暂无版本信息'});
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.sendFile(versionFile);
+  });
+
+  app.get('/downloads/vinypulse-latest.apk', (_req, res) => {
+    const apkFile = path.join(process.cwd(), 'public', 'downloads', 'vinypulse-latest.apk');
+    if (!fs.existsSync(apkFile)) {
+      res.status(404).send('APK not found');
+      return;
+    }
+    res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+    res.setHeader('Content-Disposition', 'attachment; filename="VinyPulse-v1.0.0.apk"');
+    res.sendFile(apkFile);
+  });
 
   app.get('/api/health', (_req, res) => {
     res.json({status: 'ok', musicDir: MUSIC_DIR, scannedAt: getLastScannedAt()});
@@ -234,6 +264,17 @@ async function startServer() {
     });
   });
 
+  app.post('/api/server-library/category', (req, res) => {
+    const trackId = typeof req.body?.trackId === 'string' ? req.body.trackId.trim() : '';
+    const category = typeof req.body?.category === 'string' ? req.body.category.trim() : '';
+    if (!trackId) {
+      res.status(400).json({error: '缺少 trackId'});
+      return;
+    }
+    const trackCategories = setTrackCategory(trackId, category);
+    res.json({trackCategories, tracks: getServerLibraryTracks()});
+  });
+
   app.post('/api/server-library/scan', async (_req, res) => {
     const tracks = await scanServerLibrary();
     res.json({musicDir: MUSIC_DIR, scannedAt: getLastScannedAt(), tracks});
@@ -257,6 +298,61 @@ async function startServer() {
       }
     }
   );
+
+  // 6.5 Wishlist management & sync
+  app.get('/api/wishlist', (_req, res) => {
+    try {
+      res.json(readWishlist());
+    } catch (err) {
+      res.status(500).json({error: err instanceof Error ? err.message : '读取心愿单失败'});
+    }
+  });
+
+  app.post('/api/wishlist', (req, res) => {
+    try {
+      const keyword = typeof req.body?.keyword === 'string' ? req.body.keyword : '';
+      res.json(addWishlistItem(keyword));
+    } catch (err) {
+      res.status(400).json({error: err instanceof Error ? err.message : '添加心愿单失败'});
+    }
+  });
+
+  app.delete('/api/wishlist', (req, res) => {
+    try {
+      const keyword =
+        typeof req.body?.keyword === 'string'
+          ? req.body.keyword
+          : typeof req.query.keyword === 'string'
+            ? req.query.keyword
+            : '';
+      res.json(removeWishlistItem(keyword));
+    } catch (err) {
+      res.status(400).json({error: err instanceof Error ? err.message : '移除心愿单失败'});
+    }
+  });
+
+  app.get('/api/wishlist/search', async (req, res) => {
+    try {
+      const q = typeof req.query.q === 'string' ? req.query.q : '';
+      const result = await searchWishlistCandidates(q);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({error: err instanceof Error ? err.message : '搜索候选失败'});
+    }
+  });
+
+  app.post('/api/wishlist/sync', (req, res) => {
+    try {
+      // body.all=true -> 全部重抓；默认只同步新增
+      res.json(startWishlistSync({all: req.body?.all === true}));
+    } catch (err) {
+      res.status(500).json({error: err instanceof Error ? err.message : '启动同步失败'});
+    }
+  });
+
+  app.get('/api/wishlist/sync/status', (_req, res) => {
+    res.json(getWishlistSyncStatus());
+  });
 
   app.get('/api/cover/server/:id', (req, res) => {
     const entry = getServerFileById(req.params.id);

@@ -25,6 +25,7 @@ interface ServerDbState {
   playlists: Playlist[];
   profile: ListeningProfile;
   customLyrics?: Record<string, SyncedLyricsResult>;
+  trackCategories?: Record<string, string>;
 }
 
 interface CachedServerFile {
@@ -369,9 +370,28 @@ export function watchMusicDir(): void {
 }
 
 export function getServerLibraryTracks(): Track[] {
+  const categories = loadDb().trackCategories || {};
   return Array.from(serverFiles.values())
-    .map((item) => item.track)
+    .map((item) => {
+      const cat = categories[item.track.id];
+      return cat ? {...item.track, category: cat} : item.track;
+    })
     .sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
+}
+
+export function setTrackCategory(trackId: string, rawCategory: string): Record<string, string> {
+  const db = loadDb();
+  if (!db.trackCategories) {
+    db.trackCategories = {};
+  }
+  const cat = rawCategory.trim();
+  if (!cat || cat === 'auto') {
+    delete db.trackCategories[trackId];
+  } else {
+    db.trackCategories[trackId] = cat;
+  }
+  saveDb(db);
+  return db.trackCategories;
 }
 
 export function getServerFileById(id: string): CachedServerFile | undefined {

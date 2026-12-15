@@ -17,6 +17,9 @@ interface TrackRowProps {
   onAddToPlaylist: (track: Track) => void;
   onRemoveFromView?: (track: Track) => void;
   removeLabel?: string;
+  resolvedCategory?: string;
+  categoryOptions?: readonly string[];
+  onChangeCategory?: (track: Track, category: string) => void;
 }
 
 export function formatDuration(seconds: number): string {
@@ -52,6 +55,9 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   onAddToPlaylist,
   onRemoveFromView,
   removeLabel = '移除',
+  resolvedCategory,
+  categoryOptions,
+  onChangeCategory,
 }) => {
   const isDownloading = typeof downloadProgress === 'number' && downloadProgress >= 0 && downloadProgress < 100;
 
@@ -139,6 +145,25 @@ export const TrackRow: React.FC<TrackRowProps> = ({
 
       {/* Column 4: Touch-friendly Actions + Duration */}
       <div className="flex items-center shrink-0">
+        {onChangeCategory && categoryOptions && (
+          <select
+            value={track.category || ''}
+            onChange={(e) => onChangeCategory(track, e.target.value)}
+            onClick={(e) => e.stopPropagation()}
+            aria-label="设置歌曲分类"
+            title={`当前分类：${resolvedCategory || '自动'}`}
+            className="inline-block mr-0.5 sm:mr-1 max-w-[76px] sm:max-w-none rounded-full bg-white/[0.08] hover:bg-white/[0.16] border border-white/10 px-1.5 sm:px-2.5 py-1 text-[10px] sm:text-[11px] text-[#D4D4D4] focus:outline-none focus:border-[#1ED760] cursor-pointer"
+          >
+            <option value="" className="bg-[#282828] text-white">
+              {resolvedCategory ? `自动(${resolvedCategory})` : '自动分类'}
+            </option>
+            {categoryOptions.map((cat) => (
+              <option key={cat} value={cat} className="bg-[#282828] text-white">
+                {cat}
+              </option>
+            ))}
+          </select>
+        )}
         <button
           type="button"
           onClick={() => onToggleLike(track)}

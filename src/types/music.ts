@@ -22,6 +22,7 @@ export interface Track {
   embeddedLyrics?: string;
   matchReason?: string;
   addedAt?: number;
+  category?: string;
 }
 
 export interface LyricLine {
