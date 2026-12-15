@@ -306,15 +306,6 @@ export default function App() {
     return Array.from(set);
   }, [playlistCategories, playlists]);
 
-  const genreFilters = useMemo(() => {
-    const set = new Set<string>([
-      '全部',
-      '个人专辑',
-      ...dynamicTrackCategories,
-      ...SPECIAL_DISCOVER_FILTERS,
-    ]);
-    return Array.from(set);
-  }, [dynamicTrackCategories]);
 
   const discoverFilteredTracks = useMemo(() => {
     const q = librarySearchQuery.trim().toLowerCase();
@@ -2391,12 +2382,10 @@ export default function App() {
                 bannerSlides={bannerSlides}
                 activeBannerIdx={activeBannerIdx}
                 onSelectBanner={setBannerIdx}
-                genreFilters={genreFilters}
                 selectedGenre={selectedGenre}
-                onSelectGenre={(genre) => {
-                  setSelectedGenre(genre);
+                onClearGenre={() => {
+                  setSelectedGenre('全部');
                   setSelectedAlbum(null);
-                  if (genre === '推荐电台') setRadioSeed((s) => s + 1);
                 }}
                 discoverPlatform={discoverPlatform}
                 onSelectDiscoverPlatform={handleSelectDiscoverPlatform}
@@ -2422,7 +2411,6 @@ export default function App() {
                 discoverCategoryPlaylists={discoverCategoryPlaylists}
                 onOpenPlaylist={openPlaylist}
                 recommendations={recommendations}
-                shelfRecommendations={shelfRecommendations}
                 albumCollections={albumCollections}
                 selectedAlbum={selectedAlbum}
                 onSelectAlbum={setSelectedAlbum}

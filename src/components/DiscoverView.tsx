@@ -1,6 +1,5 @@
 import React from 'react';
 import {
-  ChevronRight,
   Download,
   Globe,
   HardDriveDownload,
@@ -59,9 +58,8 @@ export interface DiscoverViewProps {
   bannerSlides: BannerSlide[];
   activeBannerIdx: number;
   onSelectBanner: (index: number) => void;
-  genreFilters: string[];
   selectedGenre: string;
-  onSelectGenre: (genre: string) => void;
+  onClearGenre: () => void;
   discoverPlatform: ExternalPlaylistSearchPlatform;
   onSelectDiscoverPlatform: (platform: ExternalPlaylistSearchPlatform) => void;
   discoverTags: ExternalPlatformTag[];
@@ -81,7 +79,6 @@ export interface DiscoverViewProps {
   discoverCategoryPlaylists: Playlist[];
   onOpenPlaylist: (playlistId: string) => void;
   recommendations: Track[];
-  shelfRecommendations: Track[];
   albumCollections: AlbumCollection[];
   selectedAlbum: string | null;
   onSelectAlbum: (album: string | null) => void;
@@ -132,9 +129,8 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
   bannerSlides,
   activeBannerIdx,
   onSelectBanner,
-  genreFilters,
   selectedGenre,
-  onSelectGenre,
+  onClearGenre,
   discoverPlatform,
   onSelectDiscoverPlatform,
   discoverTags,
@@ -154,7 +150,6 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
   discoverCategoryPlaylists,
   onOpenPlaylist,
   recommendations,
-  shelfRecommendations,
   albumCollections,
   selectedAlbum,
   onSelectAlbum,
@@ -190,8 +185,6 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
   renderTrackTableHeader,
   renderTrackList,
 }) => {
-  const recShelf = shelfRecommendations.length > 0 ? shelfRecommendations : recommendations;
-
   return (
     <div className="space-y-5 sm:space-y-6">
       {/* 移动端搜索入口 */}
@@ -228,187 +221,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
         </button>
       </div>
 
-      {/* 分类胶囊 */}
-      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar -mx-4 px-4 md:mx-0 md:px-0">
-        {genreFilters.map((genre) => {
-          const active = selectedGenre === genre;
-          return (
-            <button
-              key={genre}
-              type="button"
-              data-pill-active={active ? 'true' : undefined}
-              onClick={() => onSelectGenre(genre)}
-              className={`vp-chip ${active ? 'vp-chip-active' : ''}`}
-            >
-              {genre}
-            </button>
-          );
-        })}
-      </div>
-
-      {/* 氛围 Banner 轮播 */}
-      <div
-        className="relative rounded-[24px] overflow-hidden"
-        style={{
-          aspectRatio: '2.3 / 1',
-          boxShadow: 'var(--vp-shadow-lg)',
-          background: 'var(--vp-surface-3)',
-        }}
-      >
-        {bannerSlides.map((slide, index) => {
-          const active = index === activeBannerIdx;
-          return (
-            <div
-              key={slide.id}
-              aria-hidden={!active}
-              className={`absolute inset-0 transition-opacity duration-700 ${
-                active ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
-              }`}
-            >
-              {slide.kind === 'photo' ? (
-                <>
-                  <img
-                    src={slide.cover}
-                    alt=""
-                    className="absolute inset-0 w-full h-full object-cover"
-                    loading={index === 0 ? 'eager' : 'lazy'}
-                  />
-                  <div className="absolute inset-0" style={{background: 'var(--vp-hero-overlay)'}} />
-                </>
-              ) : (
-                <>
-                  <div
-                    className="absolute inset-0"
-                    style={{
-                      background:
-                        'linear-gradient(118deg, color-mix(in srgb, var(--vp-primary-deep) 80%, #140d2b) 0%, color-mix(in srgb, var(--vp-primary) 60%, #1a1033) 56%, color-mix(in srgb, var(--vp-accent) 44%, #1a1033) 100%)',
-                    }}
-                  />
-                  <img
-                    src={slide.cover}
-                    alt=""
-                    aria-hidden="true"
-                    className="absolute right-[4%] top-1/2 -translate-y-1/2 w-[34%] aspect-square rounded-full object-cover opacity-40 blur-2xl scale-125"
-                    loading="lazy"
-                  />
-                  <div className="absolute right-[7%] sm:right-[8%] top-1/2 -translate-y-1/2 w-[32%] max-w-[220px] aspect-square rounded-[18px] sm:rounded-[24px] overflow-hidden shadow-2xl ring-1 ring-white/25 rotate-[5deg]">
-                    <CoverArt src={slide.cover} alt={slide.title} className="w-full h-full" size="lg" />
-                  </div>
-                </>
-              )}
-              <div
-                className={`absolute inset-0 flex flex-col justify-center px-5 sm:px-8 ${
-                  slide.kind === 'photo'
-                    ? 'max-w-[74%] sm:max-w-[62%]'
-                    : 'max-w-[64%] sm:max-w-[58%]'
-                }`}
-              >
-                <span className="text-[10px] font-semibold tracking-[0.14em] text-white/80 uppercase truncate">
-                  {slide.eyebrow}
-                </span>
-                <h2 className="mt-1.5 text-[21px] sm:text-[30px] font-bold leading-[1.2] text-white line-clamp-2 drop-shadow-sm">
-                  {slide.title}
-                </h2>
-                <p className="mt-1.5 text-[11px] sm:text-[13px] text-white/85 line-clamp-1 sm:line-clamp-2">
-                  {slide.subtitle}
-                </p>
-                <button
-                  type="button"
-                  onClick={slide.onPlay}
-                  className="mt-3 self-start inline-flex items-center gap-1.5 h-9 sm:h-10 px-3.5 sm:px-4 rounded-full bg-white/95 text-[12px] sm:text-sm font-bold shadow-lg hover:scale-[1.03] active:scale-[0.97] transition-transform cursor-pointer"
-                  style={{color: 'var(--vp-primary-deep)'}}
-                >
-                  <Play className="w-3.5 h-3.5 fill-current" />
-                  <span>{slide.cta}</span>
-                </button>
-              </div>
-            </div>
-          );
-        })}
-        {bannerSlides.length > 1 && (
-          <div className="absolute bottom-2.5 left-1/2 -translate-x-1/2 flex items-center gap-1.5">
-            {bannerSlides.map((slide, index) => (
-              <button
-                key={slide.id}
-                type="button"
-                aria-label={`切换到第 ${index + 1} 张推荐`}
-                onClick={() => onSelectBanner(index)}
-                className={`h-1.5 rounded-full transition-all cursor-pointer ${
-                  index === activeBannerIdx ? 'w-4 bg-white' : 'w-1.5 bg-white/55'
-                }`}
-              />
-            ))}
-          </div>
-        )}
-      </div>
-
-      {/* 四个快捷入口 */}
-      <div className="grid grid-cols-4 gap-2 sm:gap-3">
-        {(
-          [
-            {
-              id: 'wishlist',
-              label: '心愿单抓歌',
-              caption: '一键抓取',
-              Icon: ListMusic,
-              tone: 'primary',
-              run: onOpenWishlist,
-            },
-            {
-              id: 'import',
-              label: '他站歌单',
-              caption: '平台导入',
-              Icon: Globe,
-              tone: 'accent',
-              run: onOpenExternalImport,
-            },
-            {
-              id: 'downloads',
-              label: '下载管理',
-              caption: '离线畅听',
-              Icon: HardDriveDownload,
-              tone: 'primary',
-              run: onOpenOffline,
-            },
-            {
-              id: 'eq',
-              label: '均衡器',
-              caption: '专属音效',
-              Icon: Sliders,
-              tone: 'accent',
-              run: onOpenEq,
-            },
-          ] as const
-        ).map(({id, label, caption, Icon, tone, run}) => (
-          <button
-            key={id}
-            type="button"
-            onClick={run}
-            className="vp-card flex flex-col items-center justify-center text-center gap-1 px-1.5 py-3 cursor-pointer hover:-translate-y-0.5 transition-transform min-h-[96px]"
-          >
-            <span
-              className="w-10 h-10 rounded-[14px] flex items-center justify-center shrink-0 mb-0.5"
-              style={{
-                background:
-                  tone === 'primary'
-                    ? 'var(--vp-soft)'
-                    : 'color-mix(in srgb, var(--vp-accent) 16%, transparent)',
-                color: tone === 'primary' ? 'var(--vp-primary)' : 'var(--vp-accent)',
-              }}
-            >
-              <Icon className="w-[18px] h-[18px]" />
-            </span>
-            <span className="text-[11px] sm:text-xs font-semibold vp-t1 truncate max-w-full">
-              {label}
-            </span>
-            <span className="hidden sm:block text-[10px] vp-t3 truncate max-w-full">
-              {caption}
-            </span>
-          </button>
-        ))}
-      </div>
-
-      {/* 音乐平台动态歌单发现 */}
+      {/* 音乐平台动态歌单发现（置顶） */}
       <section className="vp-card p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
@@ -673,6 +486,169 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
         )}
       </section>
 
+      {/* 氛围 Banner 轮播 */}
+      <div
+        className="relative rounded-[24px] overflow-hidden"
+        style={{
+          aspectRatio: '2.3 / 1',
+          boxShadow: 'var(--vp-shadow-lg)',
+          background: 'var(--vp-surface-3)',
+        }}
+      >
+        {bannerSlides.map((slide, index) => {
+          const active = index === activeBannerIdx;
+          return (
+            <div
+              key={slide.id}
+              aria-hidden={!active}
+              className={`absolute inset-0 transition-opacity duration-700 ${
+                active ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+              }`}
+            >
+              {slide.kind === 'photo' ? (
+                <>
+                  <img
+                    src={slide.cover}
+                    alt=""
+                    className="absolute inset-0 w-full h-full object-cover"
+                    loading={index === 0 ? 'eager' : 'lazy'}
+                  />
+                  <div className="absolute inset-0" style={{background: 'var(--vp-hero-overlay)'}} />
+                </>
+              ) : (
+                <>
+                  <div
+                    className="absolute inset-0"
+                    style={{
+                      background:
+                        'linear-gradient(118deg, color-mix(in srgb, var(--vp-primary-deep) 80%, #140d2b) 0%, color-mix(in srgb, var(--vp-primary) 60%, #1a1033) 56%, color-mix(in srgb, var(--vp-accent) 44%, #1a1033) 100%)',
+                    }}
+                  />
+                  <img
+                    src={slide.cover}
+                    alt=""
+                    aria-hidden="true"
+                    className="absolute right-[4%] top-1/2 -translate-y-1/2 w-[34%] aspect-square rounded-full object-cover opacity-40 blur-2xl scale-125"
+                    loading="lazy"
+                  />
+                  <div className="absolute right-[7%] sm:right-[8%] top-1/2 -translate-y-1/2 w-[32%] max-w-[220px] aspect-square rounded-[18px] sm:rounded-[24px] overflow-hidden shadow-2xl ring-1 ring-white/25 rotate-[5deg]">
+                    <CoverArt src={slide.cover} alt={slide.title} className="w-full h-full" size="lg" />
+                  </div>
+                </>
+              )}
+              <div
+                className={`absolute inset-0 flex flex-col justify-center px-5 sm:px-8 ${
+                  slide.kind === 'photo'
+                    ? 'max-w-[74%] sm:max-w-[62%]'
+                    : 'max-w-[64%] sm:max-w-[58%]'
+                }`}
+              >
+                <span className="text-[10px] font-semibold tracking-[0.14em] text-white/80 uppercase truncate">
+                  {slide.eyebrow}
+                </span>
+                <h2 className="mt-1.5 text-[21px] sm:text-[30px] font-bold leading-[1.2] text-white line-clamp-2 drop-shadow-sm">
+                  {slide.title}
+                </h2>
+                <p className="mt-1.5 text-[11px] sm:text-[13px] text-white/85 line-clamp-1 sm:line-clamp-2">
+                  {slide.subtitle}
+                </p>
+                <button
+                  type="button"
+                  onClick={slide.onPlay}
+                  className="mt-3 self-start inline-flex items-center gap-1.5 h-9 sm:h-10 px-3.5 sm:px-4 rounded-full bg-white/95 text-[12px] sm:text-sm font-bold shadow-lg hover:scale-[1.03] active:scale-[0.97] transition-transform cursor-pointer"
+                  style={{color: 'var(--vp-primary-deep)'}}
+                >
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                  <span>{slide.cta}</span>
+                </button>
+              </div>
+            </div>
+          );
+        })}
+        {bannerSlides.length > 1 && (
+          <div className="absolute bottom-2.5 left-1/2 -translate-x-1/2 flex items-center gap-1.5">
+            {bannerSlides.map((slide, index) => (
+              <button
+                key={slide.id}
+                type="button"
+                aria-label={`切换到第 ${index + 1} 张推荐`}
+                onClick={() => onSelectBanner(index)}
+                className={`h-1.5 rounded-full transition-all cursor-pointer ${
+                  index === activeBannerIdx ? 'w-4 bg-white' : 'w-1.5 bg-white/55'
+                }`}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* 四个快捷入口 */}
+      <div className="grid grid-cols-4 gap-2 sm:gap-3">
+        {(
+          [
+            {
+              id: 'wishlist',
+              label: '心愿单抓歌',
+              caption: '一键抓取',
+              Icon: ListMusic,
+              tone: 'primary',
+              run: onOpenWishlist,
+            },
+            {
+              id: 'import',
+              label: '他站歌单',
+              caption: '平台导入',
+              Icon: Globe,
+              tone: 'accent',
+              run: onOpenExternalImport,
+            },
+            {
+              id: 'downloads',
+              label: '下载管理',
+              caption: '离线畅听',
+              Icon: HardDriveDownload,
+              tone: 'primary',
+              run: onOpenOffline,
+            },
+            {
+              id: 'eq',
+              label: '均衡器',
+              caption: '专属音效',
+              Icon: Sliders,
+              tone: 'accent',
+              run: onOpenEq,
+            },
+          ] as const
+        ).map(({id, label, caption, Icon, tone, run}) => (
+          <button
+            key={id}
+            type="button"
+            onClick={run}
+            className="vp-card flex flex-col items-center justify-center text-center gap-1 px-1.5 py-3 cursor-pointer hover:-translate-y-0.5 transition-transform min-h-[96px]"
+          >
+            <span
+              className="w-10 h-10 rounded-[14px] flex items-center justify-center shrink-0 mb-0.5"
+              style={{
+                background:
+                  tone === 'primary'
+                    ? 'var(--vp-soft)'
+                    : 'color-mix(in srgb, var(--vp-accent) 16%, transparent)',
+                color: tone === 'primary' ? 'var(--vp-primary)' : 'var(--vp-accent)',
+              }}
+            >
+              <Icon className="w-[18px] h-[18px]" />
+            </span>
+            <span className="text-[11px] sm:text-xs font-semibold vp-t1 truncate max-w-full">
+              {label}
+            </span>
+            <span className="hidden sm:block text-[10px] vp-t3 truncate max-w-full">
+              {caption}
+            </span>
+          </button>
+        ))}
+      </div>
+
+
       {/* 已收藏的当前分类歌单 */}
       {discoverCategoryPlaylists.length > 0 && (
         <section className="space-y-3">
@@ -706,74 +682,6 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
         </section>
       )}
 
-      {/* 每日推荐 */}
-      {recShelf.length > 0 && (
-        <section className="space-y-3">
-          <div className="flex items-center justify-between gap-3">
-            <h2 className="vp-section-title vp-section-bar">每日推荐</h2>
-            <button
-              type="button"
-              onClick={() => {
-                if (recShelf[0]) onPlayTrack(recShelf[0], recShelf, '每日推荐');
-              }}
-              className="inline-flex items-center gap-0.5 text-xs font-semibold vp-pt whitespace-nowrap cursor-pointer"
-            >
-              全部播放
-              <ChevronRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
-          <div className="vp-shelf">
-            {recShelf.slice(0, 12).map((track) => {
-              const active = currentTrack?.id === track.id;
-              return (
-                <div
-                  key={track.id}
-                  onClick={() => onPlayTrack(track, recShelf, '每日推荐')}
-                  className="vp-media-card w-[142px] sm:w-[162px] shrink-0 group"
-                  role="button"
-                  tabIndex={0}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      onPlayTrack(track, recShelf, '每日推荐');
-                    }
-                  }}
-                >
-                  <div className="vp-cover relative aspect-square mb-2.5">
-                    <CoverArt src={track.artwork} alt={track.title} className="w-full h-full" size="lg" />
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onPlayTrack(track, recShelf, '每日推荐');
-                      }}
-                      aria-label={active && isPlaying ? `暂停 ${track.title}` : `播放 ${track.title}`}
-                      className={`absolute bottom-2 right-2 w-10 h-10 rounded-full flex items-center justify-center text-white shadow-lg transition-all cursor-pointer hover:scale-105 ${
-                        active
-                          ? 'opacity-100 translate-y-0'
-                          : 'opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0'
-                      }`}
-                      style={{background: 'var(--vp-btn-grad)'}}
-                    >
-                      {active && isPlaying ? (
-                        <Pause className="w-4 h-4 fill-current" />
-                      ) : (
-                        <Play className="w-4 h-4 fill-current ml-0.5" />
-                      )}
-                    </button>
-                  </div>
-                  <p className={`text-sm font-medium truncate ${active ? 'vp-pt' : 'vp-t1'}`}>
-                    {track.title}
-                  </p>
-                  <p className="mt-0.5 text-[11px] vp-t2 line-clamp-2 leading-relaxed">
-                    {track.artist} · {track.matchReason || track.genre || '精选推荐'}
-                  </p>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      )}
 
       {/* 个人专辑（选择「个人专辑」时显示） */}
       {selectedGenre === '个人专辑' && albumCollections.length > 0 && (
@@ -859,6 +767,12 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
             </span>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
+            {selectedGenre !== '全部' && !librarySearchQuery.trim() && (
+              <button type="button" onClick={onClearGenre} className="vp-chip vp-chip-active">
+                <span>{selectedGenre}</span>
+                <X className="w-3 h-3" />
+              </button>
+            )}
             {selectedGenre === '推荐电台' && discoverFilteredTracks.length > 0 && (
               <button type="button" onClick={onReshuffleRadio} className="vp-chip">
                 <RefreshCw className="w-3.5 h-3.5" />
