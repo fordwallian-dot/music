@@ -2,13 +2,31 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import {parseFile} from 'music-metadata';
-import type {ListeningProfile, Playlist, SyncedLyricsResult, Track} from '../src/types/music.ts';
+import type {
+  ListeningProfile,
+  Playlist,
+  PlaylistImportEntry,
+  SyncedLyricsResult,
+  Track,
+} from '../src/types/music.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const DB_PATH = path.join(DATA_DIR, 'library-db.json');
 export const MUSIC_DIR = process.env.MUSIC_DIR
   ? path.resolve(process.env.MUSIC_DIR)
   : path.resolve(process.cwd(), 'media_library');
+
+export const DEFAULT_PLAYLIST_CATEGORIES = [
+  '8090经典歌曲',
+  '网络流行',
+  '摇滚',
+  '经典英文歌曲',
+  '流行榜单',
+  '民谣治愈',
+  '车载精选',
+  '运动健身',
+  '轻音乐',
+];
 
 const AUDIO_EXTENSIONS = new Set([
   '.flac',
@@ -26,6 +44,7 @@ interface ServerDbState {
   profile: ListeningProfile;
   customLyrics?: Record<string, SyncedLyricsResult>;
   trackCategories?: Record<string, string>;
+  playlistCategories?: string[];
 }
 
 interface CachedServerFile {
@@ -104,6 +123,10 @@ export function loadDb(): ServerDbState {
           }
         : fallback.profile,
       customLyrics: parsed.customLyrics || {},
+      trackCategories: parsed.trackCategories || {},
+      playlistCategories: Array.isArray(parsed.playlistCategories)
+        ? parsed.playlistCategories
+        : [...DEFAULT_PLAYLIST_CATEGORIES],
     };
   } catch {
     return getDefaultDb();
@@ -313,7 +336,25 @@ async function performScanServerLibrary(): Promise<Track[]> {
     serverFiles.set(k, v);
   }
   lastScannedAt = Date.now();
-  return tracks.sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
+
+  try {
+    const db = loadDb();
+    if (!db.trackCategories) db.trackCategories = {};
+    const libraryTracks = getServerLibraryTracks();
+    let changed = false;
+    for (const pl of db.playlists) {
+      if (reconcilePlaylistEntriesWithLibrary(pl, libraryTracks, db.trackCategories)) {
+        changed = true;
+      }
+    }
+    if (changed) {
+      saveDb(db);
+    }
+  } catch {
+    // Ignore DB reconciliation error during scan
+  }
+
+  return getServerLibraryTracks();
 }
 
 export async function scanServerLibrary(): Promise<Track[]> {
@@ -392,6 +433,140 @@ export function setTrackCategory(trackId: string, rawCategory: string): Record<s
   }
   saveDb(db);
   return db.trackCategories;
+}
+
+export function getPlaylistCategories(): string[] {
+  const db = loadDb();
+  const merged = new Set<string>([
+    ...DEFAULT_PLAYLIST_CATEGORIES,
+    ...(db.playlistCategories || []),
+  ]);
+  for (const pl of db.playlists) {
+    const c = (pl.category || '').trim();
+    if (c && c !== '未分类') merged.add(c);
+  }
+  return Array.from(merged);
+}
+
+export function addPlaylistCategory(rawName: string): string[] {
+  const name = rawName.trim();
+  if (!name || name === '全部' || name === '未分类') {
+    throw new Error('请输入有效的分类名称');
+  }
+  const db = loadDb();
+  const list = new Set<string>([...DEFAULT_PLAYLIST_CATEGORIES, ...(db.playlistCategories || [])]);
+  list.add(name);
+  db.playlistCategories = Array.from(list);
+  saveDb(db);
+  return getPlaylistCategories();
+}
+
+export function deletePlaylistCategory(rawName: string): {categories: string[]; playlists: Playlist[]} {
+  const name = rawName.trim();
+  const db = loadDb();
+  db.playlistCategories = (db.playlistCategories || DEFAULT_PLAYLIST_CATEGORIES).filter((c) => c !== name);
+  for (const pl of db.playlists) {
+    if ((pl.category || '').trim() === name) {
+      pl.category = undefined;
+      pl.updatedAt = Date.now();
+    }
+  }
+  saveDb(db);
+  return {categories: getPlaylistCategories(), playlists: db.playlists};
+}
+
+function normalizeMatchText(raw: string): string {
+  return (raw || '')
+    .toLowerCase()
+    .replace(/[\s\-_·・,，.。()（）\[\]【】'"!！?？&/+、]/g, '');
+}
+
+function readFetchManifest(): Record<string, {file?: string; title?: string; artist?: string}> {
+  const manifestPath = path.join(MUSIC_DIR, '.fetch-manifest.json');
+  if (!fs.existsSync(manifestPath)) return {};
+  try {
+    const data = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'));
+    return data && typeof data === 'object' ? data : {};
+  } catch {
+    return {};
+  }
+}
+
+export function matchLibraryTrackForEntry(
+  entry: Pick<PlaylistImportEntry, 'keyword' | 'title' | 'artist'>,
+  serverTracks: Track[],
+  manifest?: Record<string, {file?: string; title?: string; artist?: string}>
+): Track | null {
+  const mf = manifest || readFetchManifest();
+  const kwRecord = mf[entry.keyword];
+  if (kwRecord?.file) {
+    const byFile = serverTracks.find((t) => path.basename(t.sourceId) === kwRecord.file);
+    if (byFile) return byFile;
+  }
+
+  const titleN = normalizeMatchText(entry.title);
+  const artistN = normalizeMatchText(entry.artist);
+  if (!titleN) return null;
+
+  for (const t of serverTracks) {
+    const tTitle = normalizeMatchText(t.title);
+    const tArtist = normalizeMatchText(t.artist);
+    const tFile = normalizeMatchText(t.sourceId);
+    const titleHit = tTitle === titleN || tTitle.includes(titleN) || titleN.includes(tTitle);
+    if (!titleHit) continue;
+    if (!artistN) return t;
+    const artistTokens = entry.artist
+      .split(/[/、,&，\s]+/)
+      .map((s) => normalizeMatchText(s))
+      .filter((s) => s.length >= 2);
+    const artistHit =
+      tArtist.includes(artistN) ||
+      artistN.includes(tArtist) ||
+      artistTokens.some((tok) => tArtist.includes(tok) || tFile.includes(tok));
+    if (artistHit) return t;
+  }
+  return null;
+}
+
+export function reconcilePlaylistEntriesWithLibrary(
+  playlist: Playlist,
+  serverTracks: Track[],
+  trackCategories?: Record<string, string>
+): boolean {
+  if (!playlist.pendingEntries || playlist.pendingEntries.length === 0) return false;
+  const manifest = readFetchManifest();
+  let changed = false;
+
+  for (const entry of playlist.pendingEntries) {
+    const matched = matchLibraryTrackForEntry(entry, serverTracks, manifest);
+    if (!matched) continue;
+
+    if (entry.status !== 'downloaded' || entry.matchedTrackId !== matched.id) {
+      entry.status = 'downloaded';
+      entry.matchedTrackId = matched.id;
+      delete entry.error;
+      changed = true;
+    }
+    if (!playlist.trackIds.includes(matched.id)) {
+      playlist.trackIds.push(matched.id);
+      changed = true;
+    }
+    const snap = playlist.tracksSnapshot || [];
+    if (!snap.some((t) => t.id === matched.id)) {
+      playlist.tracksSnapshot = [...snap, matched];
+      changed = true;
+    }
+    if (trackCategories && playlist.category && playlist.category !== '未分类') {
+      if (!trackCategories[matched.id]) {
+        trackCategories[matched.id] = playlist.category;
+        changed = true;
+      }
+    }
+  }
+  if (changed) {
+    playlist.updatedAt = Date.now();
+  }
+  return changed;
 }
 
 export function getServerFileById(id: string): CachedServerFile | undefined {

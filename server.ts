@@ -15,8 +15,11 @@ import {
   searchLyricCandidates,
 } from './server/musicSources.ts';
 import {
+  addPlaylistCategory,
+  deletePlaylistCategory,
   getCustomLyrics,
   getLastScannedAt,
+  getPlaylistCategories,
   getServerFileById,
   getServerLibraryTracks,
   loadDb,
@@ -31,6 +34,17 @@ import {
   watchMusicDir,
 } from './server/storage.ts';
 import {
+  createImportedPlaylist,
+  fetchSinglePlaylistEntry,
+  getExternalPlatformTags,
+  getExternalPlaylistFetchStatus,
+  getHotExternalPlaylists,
+  parseExternalPlaylistInput,
+  searchExternalPlaylists,
+  startPlaylistFetchJob,
+  stopExternalPlaylistFetchJob,
+} from './server/externalPlaylists.ts';
+import {
   addWishlistItem,
   fetchSingleWishlistTrack,
   getWishlistSyncStatus,
@@ -39,7 +53,14 @@ import {
   searchWishlistCandidates,
   startWishlistSync,
 } from './server/wishlist.ts';
-import type {Playlist, SyncedLyricsResult, Track} from './src/types/music.ts';
+import type {
+  ExternalPlaylistPlatform,
+  ExternalPlaylistSearchPlatform,
+  ExternalPlaylistTrackDraft,
+  Playlist,
+  SyncedLyricsResult,
+  Track,
+} from './src/types/music.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 
@@ -478,18 +499,59 @@ async function startServer() {
 
   app.route('/api/stream/server/:id').head(handleServerStream).get(handleServerStream);
 
-  // 7. Playlists CRUD
+  // 7. Playlists CRUD, Categories & External Playlist Import / Fetch
   app.get('/api/playlists', (_req, res) => {
     const db = loadDb();
-    res.json({playlists: db.playlists, profile: db.profile});
+    res.json({
+      playlists: db.playlists,
+      profile: db.profile,
+      categories: getPlaylistCategories(),
+    });
+  });
+
+  app.get('/api/playlist-categories', (_req, res) => {
+    res.json({categories: getPlaylistCategories()});
+  });
+
+  app.post('/api/playlist-categories', (req, res) => {
+    try {
+      const name = typeof req.body?.name === 'string' ? req.body.name : '';
+      const categories = addPlaylistCategory(name);
+      res.json({categories});
+    } catch (err) {
+      res.status(400).json({error: err instanceof Error ? err.message : '添加分类失败'});
+    }
+  });
+
+  app.delete('/api/playlist-categories', (req, res) => {
+    const name =
+      typeof req.body?.name === 'string'
+        ? req.body.name
+        : typeof req.query.name === 'string'
+          ? req.query.name
+          : '';
+    if (!name.trim()) {
+      res.status(400).json({error: '缺少分类名称'});
+      return;
+    }
+    const result = deletePlaylistCategory(name);
+    res.json(result);
   });
 
   app.post('/api/playlists', (req, res) => {
     const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
     const description = typeof req.body?.description === 'string' ? req.body.description.trim() : '';
+    const category = typeof req.body?.category === 'string' ? req.body.category.trim() : '';
     if (!name) {
       res.status(400).json({error: '歌单名称不能为空'});
       return;
+    }
+    if (category && category !== '未分类') {
+      try {
+        addPlaylistCategory(category);
+      } catch {
+        // ignore invalid custom category name
+      }
     }
     const db = loadDb();
     const now = Date.now();
@@ -497,6 +559,8 @@ async function startServer() {
       id: `pl_${now}_${Math.random().toString(36).slice(2, 6)}`,
       name,
       description: description || '个人自建精选歌单',
+      category: category || '流行榜单',
+      sourcePlatform: 'manual',
       trackIds: [],
       tracksSnapshot: [],
       createdAt: now,
@@ -504,7 +568,7 @@ async function startServer() {
     };
     db.playlists.push(playlist);
     saveDb(db);
-    res.json({playlist, playlists: db.playlists});
+    res.json({playlist, playlists: db.playlists, categories: getPlaylistCategories()});
   });
 
   app.patch('/api/playlists/:id', (req, res) => {
@@ -520,9 +584,30 @@ async function startServer() {
     if (typeof req.body?.description === 'string') {
       target.description = req.body.description.trim();
     }
+    if (typeof req.body?.category === 'string') {
+      const nextCategory = req.body.category.trim();
+      target.category = nextCategory || undefined;
+      if (nextCategory && nextCategory !== '未分类') {
+        if (!db.playlistCategories) db.playlistCategories = [];
+        if (!db.playlistCategories.includes(nextCategory)) {
+          db.playlistCategories.push(nextCategory);
+        }
+        if (req.body?.applyToTracks !== false) {
+          if (!db.trackCategories) db.trackCategories = {};
+          for (const tid of target.trackIds) {
+            db.trackCategories[tid] = nextCategory;
+          }
+        }
+      }
+    }
     target.updatedAt = Date.now();
     saveDb(db);
-    res.json({playlist: target, playlists: db.playlists});
+    res.json({
+      playlist: target,
+      playlists: db.playlists,
+      categories: getPlaylistCategories(),
+      tracks: getServerLibraryTracks(),
+    });
   });
 
   app.delete('/api/playlists/:id', (req, res) => {
@@ -538,7 +623,7 @@ async function startServer() {
     }
     db.playlists = db.playlists.filter((p) => p.id !== req.params.id);
     saveDb(db);
-    res.json({playlists: db.playlists});
+    res.json({playlists: db.playlists, categories: getPlaylistCategories()});
   });
 
   app.post('/api/playlists/:id/tracks', (req, res) => {
@@ -575,6 +660,172 @@ async function startServer() {
     target.updatedAt = Date.now();
     saveDb(db);
     res.json({playlist: target, playlists: db.playlists});
+  });
+
+  const ALLOWED_SEARCH_PLATFORMS = new Set<ExternalPlaylistSearchPlatform>([
+    'all',
+    'netease',
+    'qq',
+    'kugou',
+    'kuwo',
+  ]);
+
+  app.get('/api/external-playlists/tags', async (req, res) => {
+    try {
+      const rawPlatform = typeof req.query.platform === 'string' ? req.query.platform : 'all';
+      const platform: ExternalPlaylistSearchPlatform = ALLOWED_SEARCH_PLATFORMS.has(
+        rawPlatform as ExternalPlaylistSearchPlatform
+      )
+        ? (rawPlatform as ExternalPlaylistSearchPlatform)
+        : 'all';
+      const tags = await getExternalPlatformTags(platform);
+      res.json({tags});
+    } catch (err) {
+      res.status(500).json({error: err instanceof Error ? err.message : '获取平台分类标签失败'});
+    }
+  });
+
+  app.get('/api/external-playlists/toplists', async (req, res) => {
+    try {
+      const rawPlatform = typeof req.query.platform === 'string' ? req.query.platform : 'all';
+      const platform: ExternalPlaylistSearchPlatform = ALLOWED_SEARCH_PLATFORMS.has(
+        rawPlatform as ExternalPlaylistSearchPlatform
+      )
+        ? (rawPlatform as ExternalPlaylistSearchPlatform)
+        : 'all';
+      const tagId = typeof req.query.tagId === 'string' ? req.query.tagId.trim() : '';
+      const tag = typeof req.query.tag === 'string' ? req.query.tag.trim() : '';
+      const items = await getHotExternalPlaylists(platform, tagId, tag);
+      res.json({items});
+    } catch (err) {
+      res.status(500).json({error: err instanceof Error ? err.message : '获取热门榜单失败'});
+    }
+  });
+
+  app.get('/api/external-playlists/search', async (req, res) => {
+    try {
+      const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+      const rawPlatform = typeof req.query.platform === 'string' ? req.query.platform : 'all';
+      const platform: ExternalPlaylistSearchPlatform = ALLOWED_SEARCH_PLATFORMS.has(
+        rawPlatform as ExternalPlaylistSearchPlatform
+      )
+        ? (rawPlatform as ExternalPlaylistSearchPlatform)
+        : 'all';
+      if (!q) {
+        res.json({items: []});
+        return;
+      }
+      const items = await searchExternalPlaylists(q, platform);
+      res.json({items});
+    } catch (err) {
+      res.status(500).json({error: err instanceof Error ? err.message : '搜索外部歌单失败'});
+    }
+  });
+
+  app.post('/api/external-playlists/parse', async (req, res) => {
+    try {
+      const input = typeof req.body?.input === 'string' ? req.body.input : '';
+      const platform = typeof req.body?.platform === 'string'
+        ? (req.body.platform as ExternalPlaylistPlatform)
+        : undefined;
+      const detail = await parseExternalPlaylistInput(input, platform);
+      res.json({detail});
+    } catch (err) {
+      res.status(400).json({error: err instanceof Error ? err.message : '解析歌单失败'});
+    }
+  });
+
+  app.post('/api/external-playlists/import', (req, res) => {
+    try {
+      const tracks = Array.isArray(req.body?.tracks)
+        ? (req.body.tracks as ExternalPlaylistTrackDraft[])
+        : [];
+      const result = createImportedPlaylist({
+        name: typeof req.body?.name === 'string' ? req.body.name : '',
+        description: typeof req.body?.description === 'string' ? req.body.description : '',
+        category: typeof req.body?.category === 'string' ? req.body.category : '',
+        coverUrl: typeof req.body?.coverUrl === 'string' ? req.body.coverUrl : undefined,
+        sourcePlatform: typeof req.body?.sourcePlatform === 'string'
+          ? (req.body.sourcePlatform as ExternalPlaylistPlatform)
+          : 'manual',
+        sourcePlaylistId: typeof req.body?.sourcePlaylistId === 'string' ? req.body.sourcePlaylistId : undefined,
+        sourceUrl: typeof req.body?.sourceUrl === 'string' ? req.body.sourceUrl : undefined,
+        tracks,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({error: err instanceof Error ? err.message : '导入歌单失败'});
+    }
+  });
+
+  app.post('/api/playlists/:id/fetch-missing', (req, res) => {
+    try {
+      const includeFailed = req.body?.includeFailed === true;
+      const result = startPlaylistFetchJob({
+        playlistId: req.params.id,
+        includeFailed,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({error: err instanceof Error ? err.message : '启动歌单抓取失败'});
+    }
+  });
+
+  app.post('/api/playlists/:id/fetch-entry', async (req, res) => {
+    try {
+      const entryId = typeof req.body?.entryId === 'string' ? req.body.entryId : '';
+      if (!entryId) {
+        res.status(400).json({ok: false, error: '缺少 entryId'});
+        return;
+      }
+      const result = await fetchSinglePlaylistEntry(req.params.id, entryId);
+      if (!result.ok) {
+        res.status(422).json(result);
+        return;
+      }
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ok: false, error: err instanceof Error ? err.message : '单曲抓取失败'});
+    }
+  });
+
+  app.post('/api/playlists/:id/sync-wishlist', (req, res) => {
+    const db = loadDb();
+    const target = db.playlists.find((p) => p.id === req.params.id);
+    if (!target) {
+      res.status(404).json({error: '歌单不存在'});
+      return;
+    }
+    const missing = (target.pendingEntries || []).filter((e) => e.status !== 'downloaded');
+    let addedCount = 0;
+    for (const entry of missing) {
+      try {
+        const resAdd = addWishlistItem(entry.keyword);
+        if (resAdd.added) addedCount += 1;
+      } catch {
+        // skip invalid keyword
+      }
+    }
+    res.json({addedCount, totalMissing: missing.length});
+  });
+
+  app.post('/api/external-playlists/fetch-category', (req, res) => {
+    try {
+      const category = typeof req.body?.category === 'string' ? req.body.category : '';
+      const includeFailed = req.body?.includeFailed === true;
+      const result = startPlaylistFetchJob({category, includeFailed});
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({error: err instanceof Error ? err.message : '启动分类抓歌失败'});
+    }
+  });
+
+  app.get('/api/external-playlists/fetch/status', (_req, res) => {
+    res.json(getExternalPlaylistFetchStatus());
+  });
+
+  app.post('/api/external-playlists/fetch/stop', (_req, res) => {
+    res.json(stopExternalPlaylistFetchJob());
   });
 
   // 8. Listening profile & personalized recommendations

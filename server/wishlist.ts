@@ -3,7 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import {promisify} from 'util';
 import type {Track} from '../src/types/music.ts';
-import {MUSIC_DIR, scanServerLibrary} from './storage.ts';
+import {getServerLibraryTracks, MUSIC_DIR, scanServerLibrary} from './storage.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -268,6 +268,32 @@ export async function searchWishlistCandidates(rawKeyword: string): Promise<Wish
   return result;
 }
 
+function findBestTrackForKeyword(tracks: Track[], keyword: string, beforeIds?: Set<string>): Track | undefined {
+  const newTracks = beforeIds ? tracks.filter((t) => !beforeIds.has(t.id)) : [];
+  const pool = newTracks.length > 0 ? newTracks : tracks;
+  if (pool.length === 0) return undefined;
+  const tokens = keyword
+    .toLowerCase()
+    .split(/\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  let best: Track | undefined;
+  let bestScore = -1;
+  for (const t of pool) {
+    const hay = `${t.title || ''} ${t.artist || ''} ${t.album || ''}`.toLowerCase();
+    let score = 0;
+    for (const tok of tokens) {
+      if (hay.includes(tok)) score += 10;
+    }
+    if (!beforeIds || !beforeIds.has(t.id)) score += 5;
+    if (score > bestScore) {
+      bestScore = score;
+      best = t;
+    }
+  }
+  return bestScore > 0 ? best : newTracks[0];
+}
+
 export async function fetchSingleWishlistTrack(rawKeyword: string, force = false): Promise<{
   ok: boolean;
   keyword: string;
@@ -275,6 +301,7 @@ export async function fetchSingleWishlistTrack(rawKeyword: string, force = false
   message: string;
   logs: string[];
   tracks: Track[];
+  matchedTrack?: Track;
 }> {
   const keyword = rawKeyword.replace(/[\r\n]+/g, ' ').trim().replace(/\s+/g, ' ');
   if (!keyword) {
@@ -291,6 +318,7 @@ export async function fetchSingleWishlistTrack(rawKeyword: string, force = false
   const pythonBin = getPythonBin();
   fs.mkdirSync(MUSIC_DIR, {recursive: true});
 
+  const beforeIds = new Set(getServerLibraryTracks().map((t) => t.id));
   singleFetchInFlight = true;
   try {
     const args = [fetchBin, '-k', keyword, '-o', MUSIC_DIR];
@@ -355,6 +383,7 @@ export async function fetchSingleWishlistTrack(rawKeyword: string, force = false
       .slice(-25);
     const skippedExisting = logs.some((l) => l.includes('已存在，跳过') || l.includes('已存在（按文件名匹配）'));
     const tracks = await scanServerLibrary();
+    const matchedTrack = findBestTrackForKeyword(tracks, keyword, beforeIds);
     return {
       ok: true,
       keyword,
@@ -362,6 +391,7 @@ export async function fetchSingleWishlistTrack(rawKeyword: string, force = false
       message: skippedExisting ? `曲库中已存在「${keyword}」，已自动刷新索引` : `「${keyword}」抓取完成并已入库`,
       logs,
       tracks,
+      matchedTrack,
     };
   } finally {
     singleFetchInFlight = false;

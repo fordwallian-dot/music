@@ -51,16 +51,119 @@ export interface LyricCandidate {
   plainLyrics: string | null;
 }
 
+export type ExternalPlaylistPlatform =
+  | 'manual'
+  | 'netease'
+  | 'qq'
+  | 'kugou'
+  | 'kuwo'
+  | 'spotify'
+  | 'apple'
+  | 'deezer'
+  | 'audius'
+  | 'youtube'
+  | 'bilibili'
+  | 'text';
+
+export type ExternalPlaylistSearchPlatform =
+  | 'all'
+  | 'netease'
+  | 'qq'
+  | 'kugou'
+  | 'kuwo';
+
+export interface PlaylistImportEntry {
+  id: string;
+  keyword: string;
+  title: string;
+  artist: string;
+  album?: string;
+  duration?: number;
+  status: 'pending' | 'downloaded' | 'failed';
+  matchedTrackId?: string;
+  error?: string;
+}
+
 export interface Playlist {
   id: string;
   name: string;
   description: string;
+  category?: string;
   coverUrl?: string;
+  sourcePlatform?: ExternalPlaylistPlatform;
+  sourcePlaylistId?: string;
+  sourceUrl?: string;
+  pendingEntries?: PlaylistImportEntry[];
   trackIds: string[];
   tracksSnapshot?: Track[];
   createdAt: number;
   updatedAt: number;
   isSystem?: boolean;
+}
+
+export interface ExternalPlaylistSearchItem {
+  id: string;
+  platform: 'netease' | 'qq' | 'kugou' | 'kuwo';
+  name: string;
+  creator?: string;
+  coverUrl?: string;
+  trackCount: number;
+  description?: string;
+  url: string;
+  tag?: string;
+}
+
+export interface ExternalPlatformTag {
+  id: string;
+  name: string;
+  group?: string;
+}
+
+export interface ExternalPlaylistTrackDraft {
+  title: string;
+  artist: string;
+  album?: string;
+  duration?: number;
+  keyword: string;
+}
+
+export interface ExternalPlaylistDetail {
+  platform: Exclude<ExternalPlaylistPlatform, 'manual'>;
+  sourcePlaylistId: string;
+  sourceUrl?: string;
+  name: string;
+  description: string;
+  coverUrl?: string;
+  tags: string[];
+  suggestedCategory: string;
+  tracks: ExternalPlaylistTrackDraft[];
+}
+
+export interface PlaylistFetchStatus {
+  running: boolean;
+  stopRequested: boolean;
+  scope: 'playlist' | 'category' | 'single' | null;
+  targetPlaylistId: string | null;
+  targetPlaylistName: string | null;
+  targetCategory: string | null;
+  currentTrackKeyword: string | null;
+  completedCount: number;
+  totalCount: number;
+  successCount: number;
+  skippedCount: number;
+  failedCount: number;
+  startedAt: number | null;
+  finishedAt: number | null;
+  logs: string[];
+}
+
+export interface WishlistCandidate {
+  index: number;
+  source: string;
+  title: string;
+  format: string;
+  size: string;
+  duration: string;
 }
 
 export interface OfflineTrackRecord {

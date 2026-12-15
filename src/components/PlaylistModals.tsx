@@ -4,13 +4,20 @@ import type {Playlist, Track} from '../types/music';
 
 interface CreatePlaylistModalProps {
   open: boolean;
+  categories?: string[];
   onClose: () => void;
-  onCreate: (name: string, description: string) => Promise<void>;
+  onCreate: (name: string, description: string, category?: string) => Promise<void>;
 }
 
-export const CreatePlaylistModal: React.FC<CreatePlaylistModalProps> = ({open, onClose, onCreate}) => {
+export const CreatePlaylistModal: React.FC<CreatePlaylistModalProps> = ({
+  open,
+  categories = ['8090经典歌曲', '网络流行', '摇滚', '经典英文歌曲', '流行榜单'],
+  onClose,
+  onCreate,
+}) => {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
+  const [category, setCategory] = useState(categories[0] || '流行榜单');
   const [submitting, setSubmitting] = useState(false);
 
   if (!open) return null;
@@ -20,7 +27,7 @@ export const CreatePlaylistModal: React.FC<CreatePlaylistModalProps> = ({open, o
     if (!name.trim() || submitting) return;
     setSubmitting(true);
     try {
-      await onCreate(name.trim(), description.trim());
+      await onCreate(name.trim(), description.trim(), category.trim() || undefined);
       setName('');
       setDescription('');
       onClose();
@@ -38,7 +45,7 @@ export const CreatePlaylistModal: React.FC<CreatePlaylistModalProps> = ({open, o
       >
         <div className="flex items-center justify-between">
           <h3 className="text-xl font-semibold vp-t1">创建歌单</h3>
-          <button type="button" onClick={onClose} aria-label="关闭" className="vp-icon-btn -mr-1">
+          <button type="button" onClick={onClose} aria-label="关闭创建歌单" className="vp-icon-btn -mr-1">
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -53,6 +60,29 @@ export const CreatePlaylistModal: React.FC<CreatePlaylistModalProps> = ({open, o
               onChange={(e) => setName(e.target.value)}
               placeholder="例如：深夜无损试音集"
               className="vp-input"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold vp-t2 mb-1.5">歌单分类</label>
+            <div className="flex flex-wrap gap-1.5 mb-2">
+              {categories.slice(0, 8).map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setCategory(cat)}
+                  className={`vp-chip ${category === cat ? 'vp-chip-active' : ''}`}
+                >
+                  {cat}
+                </button>
+              ))}
+            </div>
+            <input
+              type="text"
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+              placeholder="也可直接输入新分类名称"
+              className="vp-input"
+              style={{minHeight: '42px'}}
             />
           </div>
           <div>
@@ -109,7 +139,11 @@ export const AddToPlaylistModal: React.FC<AddToPlaylistModalProps> = ({
     >
       <div
         className="w-full sm:max-w-md rounded-t-[24px] sm:rounded-[24px] p-5 sm:p-6 max-h-[78vh] flex flex-col vp-sheet-enter border border-[var(--vp-border)]"
-        style={{background: 'var(--vp-surface)', boxShadow: 'var(--vp-shadow-lg)', paddingBottom: 'calc(1.25rem + env(safe-area-inset-bottom, 0px))'}}
+        style={{
+          background: 'var(--vp-surface)',
+          boxShadow: 'var(--vp-shadow-lg)',
+          paddingBottom: 'calc(1.25rem + env(safe-area-inset-bottom, 0px))',
+        }}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="sm:hidden">
@@ -197,11 +231,15 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
     >
       <div
         className="w-full sm:max-w-lg rounded-t-[24px] sm:rounded-[24px] p-5 sm:p-6 space-y-5 vp-sheet-enter border border-[var(--vp-border)] max-h-[88vh] overflow-y-auto"
-        style={{background: 'var(--vp-surface)', boxShadow: 'var(--vp-shadow-lg)', paddingBottom: 'calc(1.25rem + env(safe-area-inset-bottom, 0px))'}}
+        style={{
+          background: 'var(--vp-surface)',
+          boxShadow: 'var(--vp-shadow-lg)',
+          paddingBottom: 'calc(1.25rem + env(safe-area-inset-bottom, 0px))',
+        }}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="sm:hidden">
-          <div className="vp-sheet-handle -mt-2" />
+          <div className="vp-sheet-handle -mt-2 mb-3" />
         </div>
         <div className="flex items-start justify-between gap-3">
           <div>
@@ -297,10 +335,7 @@ export const LocalScanModal: React.FC<LocalScanModalProps> = ({
         </div>
 
         {scanStatus && (
-          <div
-            className="rounded-2xl px-4 py-2.5 text-xs vp-pt"
-            style={{background: 'var(--vp-soft)'}}
-          >
+          <div className="rounded-2xl px-4 py-2.5 text-xs vp-pt" style={{background: 'var(--vp-soft)'}}>
             {scanStatus}
           </div>
         )}
