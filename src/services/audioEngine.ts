@@ -31,11 +31,19 @@ class HiFiAudioEngine {
   private activeObjectUrl: string | null = null;
   private spectrumData: Uint8Array<ArrayBuffer> | null = null;
   private loadToken = 0;
+  private fadeTimer: number | null = null;
 
   constructor() {
     this.audio = new Audio();
     this.audio.crossOrigin = 'anonymous';
     this.audio.preload = 'auto';
+  }
+
+  private cancelFade() {
+    if (this.fadeTimer !== null) {
+      window.clearInterval(this.fadeTimer);
+      this.fadeTimer = null;
+    }
   }
 
   private ensureWebAudioPipeline() {
@@ -83,6 +91,7 @@ class HiFiAudioEngine {
   }
 
   async loadAndPlay(track: Track, offlineBlob?: Blob): Promise<void> {
+    this.cancelFade();
     this.ensureWebAudioPipeline();
 
     // 每次换源自增，用于判断本次播放是否已被更新的一次点播取代
@@ -115,6 +124,7 @@ class HiFiAudioEngine {
   }
 
   async play(): Promise<void> {
+    this.cancelFade();
     this.ensureWebAudioPipeline();
     try {
       await this.audio.play();
@@ -124,7 +134,32 @@ class HiFiAudioEngine {
   }
 
   pause(): void {
+    this.cancelFade();
     this.audio.pause();
+  }
+
+  fadeOutAndPause(restoreVolume: number, durationMs = 1800): void {
+    this.cancelFade();
+    if (this.audio.paused) {
+      this.setVolume(restoreVolume);
+      return;
+    }
+    const startVol = Math.max(0, Math.min(1, this.audio.volume));
+    const steps = 18;
+    const stepMs = Math.max(50, Math.floor(durationMs / steps));
+    let currentStep = 0;
+
+    this.fadeTimer = window.setInterval(() => {
+      currentStep++;
+      if (currentStep >= steps || this.audio.paused) {
+        this.cancelFade();
+        this.audio.pause();
+        this.setVolume(restoreVolume);
+        return;
+      }
+      const ratio = 1 - currentStep / steps;
+      this.audio.volume = Math.max(0, startVol * ratio);
+    }, stepMs);
   }
 
   seek(timeSeconds: number): void {
@@ -134,6 +169,7 @@ class HiFiAudioEngine {
   }
 
   setVolume(volume: number): void {
+    this.cancelFade();
     this.audio.volume = Math.max(0, Math.min(1, volume));
   }
 

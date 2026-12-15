@@ -30,7 +30,10 @@ kuwo 下到的 FLAC 会转码后删源文件。要保留无损用 --format origi
   fetch-music.py --doctor                         # 自检：依赖、cookie、各站点可达性
 """
 import argparse
+import ast
+import concurrent.futures
 import glob
+import html
 import json
 import os
 import re
@@ -38,7 +41,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import urllib.parse
+import urllib.request
 
 # musicdl 用 tqdm 打进度条（靠 \r 覆盖），会把 cron 日志变成二进制，
 # 甚至把「处理: xxx」这类行覆盖成半截（实测出现过只剩「迅」的假象）。直接关掉。
@@ -168,30 +174,41 @@ def norm(text):
 def relevance_ok(c, tokens):
     """相关性硬门槛：宁可不下载，也绝不能把不相干的歌塞进曲库。
 
-    之前出过真实事故：搜索「简单爱 周杰伦」在音源无结果时，回落到 yt-dlp 却选了
-    「鄧倫 - 癡情冢」、「林俊傑 - 那些你很冒險的夢」——只要没这道门槛，排第一的就是垃圾。
+    支持：
+    - 单词查询（如 "张宇" 或 "稻香"）：出现在歌名或歌手中即可；
+    - 多词查询（同时兼容 "歌名 歌手" 与 "歌手 歌名" 两种顺序）：所有关键词均须命中歌名或歌手。
     """
     if not tokens:
         return True
     title_n = norm(c.title)
     artist_n = norm(c.artist)
-    song = norm(tokens[0])
-    if song and song not in title_n:
+    combined_n = title_n + " " + artist_n
+
+    norm_tokens = [norm(t) for t in tokens if norm(t)]
+    if not norm_tokens:
+        return True
+
+    if len(norm_tokens) == 1:
+        t0 = norm_tokens[0]
+        return t0 in title_n or t0 in artist_n
+
+    # 多词查询：要求每个 token 都命中歌名或歌手，且至少有一个命中歌名（防止搜 "周杰伦 稻香" 匹配到无关歌手）
+    all_hit = all(t in combined_n for t in norm_tokens)
+    if not all_hit:
         return False
-    if len(tokens) > 1:
-        want = norm(tokens[1])
-        if want and want not in artist_n and want not in title_n:
-            return False
-    return True
+    any_title = any(t in title_n for t in norm_tokens)
+    return any_title
 
 
 def rank_score(c, tokens):
     haystack = ("%s %s" % (c.title, c.artist)).lower()
+    norm_tokens = [norm(t) for t in tokens if norm(t)]
     hits = sum(1 for t in tokens if t in haystack)
-    exact = 1 if any(c.title.lower() == t for t in tokens) else 0
+    exact = 1 if any(norm(c.title) == nt for nt in norm_tokens) else 0
     clean = 0 if any(w in haystack for w in BAD_WORDS) else 1
     # 歌手完全一致优先，避免下到「五月天&李荣浩&萧敬腾&毛不易」这种拼盘版
-    artist_exact = 1 if len(tokens) > 1 and norm(c.artist) == norm(tokens[1]) else 0
+    artist_n = norm(c.artist)
+    artist_exact = 1 if len(norm_tokens) > 1 and any(artist_n == nt for nt in norm_tokens) else 0
     # 时长合理性：正常歌曲 1~10 分钟，超出的（合集/电台）大幅降权
     dur_ok = 1 if (c.duration and 60 <= c.duration <= 600) else 0
     return (
@@ -250,7 +267,7 @@ def write_lyrics(audio_path, lyric_text=None):
     return lrc_path
 
 
-def fetch_cover_from_itunes(title, artist, timeout=25):
+def fetch_cover_from_itunes(title, artist, timeout=6):
     """从 iTunes 公开搜索接口取 600x600 封面，用作 Kuwo 缺图时的兜底。
 
     只接受「歌名能对上」的结果，宁可不贴图也不贴错图。
@@ -296,20 +313,20 @@ def write_cover(audio_path, cover_source):
     if cover_source.startswith(("http://", "https://")):
         import requests
 
-        # 酷我图床偶发读超时，重试两次并放宽超时
-        for attempt in range(3):
+        # 酷我图床偶发读超时，限定较短超时并最多重试一次，避免单首卡死
+        for attempt in range(2):
             try:
-                resp = requests.get(cover_source, timeout=30, headers={"User-Agent": "Mozilla/5.0"})
+                resp = requests.get(cover_source, timeout=8, headers={"User-Agent": "Mozilla/5.0"})
                 resp.raise_for_status()
                 data = resp.content
                 if "png" in resp.headers.get("Content-Type", ""):
                     ext = ".png"
                 break
             except Exception as err:
-                if attempt == 2:
-                    print("[fetch] 封面下载失败（已重试）: %s" % err, file=sys.stderr)
+                if attempt == 1:
+                    print("[fetch] 封面下载失败（已跳过）: %s" % err, file=sys.stderr)
                     return None
-                time.sleep(2)
+                time.sleep(0.5)
     elif os.path.isfile(cover_source):
         with open(cover_source, "rb") as fp:
             data = fp.read()
@@ -461,14 +478,154 @@ def run_ytdlp(args, timeout=180):
     return proc.returncode, proc.stdout.decode("utf-8", "replace"), proc.stderr.decode("utf-8", "replace")
 
 
-def search_ytdlp(keyword, platforms, number, cookies):
-    """用 yt-dlp 的搜索前缀逐平台列候选。单平台失败只记警告，不影响其他平台。"""
+_PATCHED_REQUESTS_LOCK = threading.Lock()
+_ORIG_SESSION_REQUEST = None
+
+
+def apply_requests_default_timeout(default_timeout):
+    """给 musicdl 内部的 requests 请求加上默认超时兜底，防止慢音源永久卡死。"""
+    global _ORIG_SESSION_REQUEST
+    try:
+        import requests
+    except ImportError:
+        return
+    with _PATCHED_REQUESTS_LOCK:
+        if _ORIG_SESSION_REQUEST is None:
+            _ORIG_SESSION_REQUEST = requests.sessions.Session.request
+        orig = _ORIG_SESSION_REQUEST
+
+        def bounded_request(self, method, url, **kwargs):
+            if kwargs.get("timeout") is None:
+                kwargs["timeout"] = default_timeout
+            else:
+                try:
+                    if float(kwargs["timeout"]) > default_timeout:
+                        kwargs["timeout"] = default_timeout
+                except (TypeError, ValueError):
+                    kwargs["timeout"] = default_timeout
+            return orig(self, method, url, **kwargs)
+
+        requests.sessions.Session.request = bounded_request
+
+
+def _parse_kuwo_minfo(minfo):
+    """从酷我 MINFO 字符串里挑选最高音质格式与大致大小。"""
+    best_fmt = "mp3"
+    best_size = 0
+    best_rank = -1
+    for part in (minfo or "").split(";"):
+        kvs = {}
+        for item in part.split(","):
+            if ":" in item:
+                k, v = item.split(":", 1)
+                kvs[k.strip().lower()] = v.strip()
+        fmt = kvs.get("format", "").lower()
+        if not fmt or fmt in UNSUPPORTED_EXTS:
+            continue
+        rank = 3 if fmt in LOSSLESS_EXTS else (2 if fmt == "mp3" else 1)
+        try:
+            bitrate = int(kvs.get("bitrate", "0"))
+        except ValueError:
+            bitrate = 0
+        rank_tuple = (rank, bitrate)
+        size_str = kvs.get("size", "").lower()
+        size_bytes = 0
+        m = re.match(r"([\d.]+)\s*(mb|kb|gb|b)?", size_str)
+        if m:
+            num = float(m.group(1))
+            unit = m.group(2) or "b"
+            mult = {"gb": 1024 ** 3, "mb": 1024 ** 2, "kb": 1024, "b": 1}.get(unit, 1)
+            size_bytes = int(num * mult)
+        if best_rank == -1 or rank_tuple > best_rank:
+            best_rank = rank_tuple
+            best_fmt = fmt
+            best_size = size_bytes
+    return best_fmt, best_size
+
+
+def search_kuwo_fast(keyword, limit=8, timeout=5):
+    """仅用于 -l 预览候选的轻量级酷我直连检索（通常 0.5~1.5s 返回，不拉取完整音频链接）。"""
+    qs = urllib.parse.urlencode({
+        "all": keyword,
+        "ft": "music",
+        "itemset": "web_2013",
+        "client": "kt",
+        "pn": 0,
+        "rn": max(5, limit),
+        "rformat": "json",
+        "encoding": "utf8",
+    })
+    url = "https://search.kuwo.cn/r.s?" + qs
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+            "Referer": "https://www.kuwo.cn/",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+    except Exception as err:
+        print("[fetch] kuwo 快速搜索异常: %s" % err, file=sys.stderr)
+        return []
+
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        # 酷我常返回单引号 JS 对象字面量，用 ast.literal_eval 安全解析，避免 \u0026 二次转义
+        try:
+            data = ast.literal_eval(raw)
+        except Exception:
+            return []
+    if not isinstance(data, dict):
+        return []
+
+    abslist = data.get("abslist") or []
     out = []
+    for item in abslist:
+        if not isinstance(item, dict):
+            continue
+        title = html.unescape(item.get("SONGNAME") or item.get("NAME") or "").replace("\xa0", " ").strip()
+        artist = html.unescape(item.get("ARTIST") or "").replace("\xa0", " ").replace("&", "、").strip()
+        rid = (item.get("MUSICRID") or "").replace("MUSIC_", "").strip()
+        if not title or not rid:
+            continue
+        try:
+            duration = int(float(item.get("DURATION") or 0)) or None
+        except (TypeError, ValueError):
+            duration = None
+        fmt, size = _parse_kuwo_minfo(item.get("MINFO") or "")
+        if 0 < size < MIN_AUDIO_BYTES:
+            continue
+        out.append(Cand(
+            "musicdl",
+            "kuwo",
+            title,
+            artist or "未知歌手",
+            fmt,
+            size,
+            "kuwo://%s" % rid,
+            duration,
+            raw={"rid": rid, "title": title, "artist": artist},
+        ))
+    return out
+
+
+def search_ytdlp(keyword, platforms, number, cookies, timeout=90):
+    """用 yt-dlp 的搜索前缀并行列候选。单平台失败只记警告，不影响其他平台。"""
+    valid_platforms = []
     for name in platforms:
         prefix = PLATFORM_PREFIX.get(name.lower())
         if not prefix:
             print("[fetch] 未知平台，跳过: %s" % name, file=sys.stderr)
             continue
+        valid_platforms.append((name, prefix))
+    if not valid_platforms:
+        return []
+
+    def _query_one(item):
+        name, prefix = item
         query = (prefix % number) + keyword
         args = [
             "--flat-playlist", "--no-warnings", "--ignore-errors",
@@ -478,10 +635,10 @@ def search_ytdlp(keyword, platforms, number, cookies):
         if cookies:
             args = ["--cookies", cookies] + args
         try:
-            code, stdout, stderr = run_ytdlp(args, timeout=90)
+            code, stdout, stderr = run_ytdlp(args, timeout=timeout)
         except RuntimeError as err:
             print("[fetch] %s 搜索超时: %s" % (name, err), file=sys.stderr)
-            continue
+            return []
         if code != 0 and not stdout.strip():
             hint = stderr.strip().splitlines()[-1] if stderr.strip() else "未知错误"
             if "Sign in to confirm" in stderr:
@@ -489,7 +646,8 @@ def search_ytdlp(keyword, platforms, number, cookies):
             elif "412" in stderr:
                 hint = "HTTP 412 —— 海外 IP 被拦截，需要提供 cookies.txt"
             print("[fetch] %s 搜索失败: %s" % (name, hint), file=sys.stderr)
-            continue
+            return []
+        items = []
         for line in stdout.splitlines():
             parts = line.split("\t")
             if len(parts) < 2 or not parts[0].strip():
@@ -503,58 +661,115 @@ def search_ytdlp(keyword, platforms, number, cookies):
                 except ValueError:
                     duration = None
             uploader = parts[3].strip() if len(parts) > 3 else ""
-            # 不同平台在 flat-playlist 下给出的定位字段不一样：
-            # YouTube 给 id，SoundCloud 给数字 track id（不能当 URL 用），所以要挑出真正的 URL
             full_url = ""
             for idx in (4, 5):
                 if len(parts) > idx and parts[idx].strip().startswith("http"):
                     full_url = parts[idx].strip()
                     break
-            out.append(Cand("ytdlp", name, title, uploader, "mp3", 0,
-                            full_url or vid, duration, raw={"id": vid, "url": full_url}))
+            items.append(Cand("ytdlp", name, title, uploader, "mp3", 0,
+                              full_url or vid, duration, raw={"id": vid, "url": full_url}))
+        return items
+
+    out = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(valid_platforms)) as pool:
+        for res in pool.map(_query_one, valid_platforms):
+            out.extend(res)
     return out
 
 
-def search_musicdl(keyword, sources, work_dir):
+def search_musicdl(keyword, sources, work_dir, search_size=5, req_timeout=10, wall_timeout=14):
+    """并行检索各 musicdl 音源，限制单音源 HTTP 超时与总等待时间。"""
     from musicdl import musicdl
 
-    client = musicdl.MusicClient(
-        music_sources=sources,
-        init_music_clients_cfg={s: {"work_dir": work_dir, "search_size_per_source": 5} for s in sources},
-    )
-    results = client.search(keyword=keyword)
+    apply_requests_default_timeout(req_timeout)
+    clients = {}
     out = []
-    for items in results.values():
-        for info in (items or []):
-            if not getattr(info, "download_url", None):
-                continue
-            ext = str(getattr(info, "ext", "") or "").lower().lstrip(".")
-            if ext in UNSUPPORTED_EXTS:
-                continue
+
+    def _search_one(src):
+        sub_dir = os.path.join(work_dir, src)
+        os.makedirs(sub_dir, exist_ok=True)
+        cli = musicdl.MusicClient(
+            music_sources=[src],
+            init_music_clients_cfg={src: {"work_dir": sub_dir, "search_size_per_source": search_size}},
+        )
+        res = cli.search(keyword=keyword)
+        cands = []
+        for items in (res or {}).values():
+            for info in (items or []):
+                if not getattr(info, "download_url", None):
+                    continue
+                ext = str(getattr(info, "ext", "") or "").lower().lstrip(".")
+                if ext in UNSUPPORTED_EXTS:
+                    continue
+                try:
+                    size = int(info.file_size_bytes or 0)
+                except (TypeError, ValueError):
+                    size = 0
+                if 0 < size < MIN_AUDIO_BYTES:
+                    print("[fetch] 丢弃过小候选: %s - %s (%d bytes)"
+                          % (info.singers, info.song_name, size))
+                    continue
+                cands.append(Cand("musicdl", info.source, info.song_name, info.singers,
+                                  info.ext, size, info.download_url, None, raw=info))
+        return src, cli, cands
+
+    if not sources:
+        return None, []
+
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=len(sources))
+    futures = {pool.submit(_search_one, src): src for src in sources}
+    try:
+        done, not_done = concurrent.futures.wait(futures.keys(), timeout=wall_timeout)
+        for fut in done:
+            src = futures[fut]
             try:
-                size = int(info.file_size_bytes or 0)
-            except (TypeError, ValueError):
-                size = 0
-            if 0 < size < MIN_AUDIO_BYTES:
-                print("[fetch] 丢弃过小候选: %s - %s (%d bytes)"
-                      % (info.singers, info.song_name, size))
-                continue
-            out.append(Cand("musicdl", info.source, info.song_name, info.singers,
-                            info.ext, size, info.download_url, None, raw=info))
-    return client, out
+                _, cli, cands = fut.result()
+                clients[src] = cli
+                out.extend(cands)
+            except Exception as err:
+                print("[fetch] %s 搜索异常: %s" % (src, err), file=sys.stderr)
+        for fut in not_done:
+            src = futures[fut]
+            print("[fetch] %s 搜索超时（>%ss），已跳过" % (src, wall_timeout), file=sys.stderr)
+            fut.cancel()
+    finally:
+        pool.shutdown(wait=False)
+
+    # 返回一个聚合/匹配 client 映射，方便 download_musicdl 按 source 路由
+    return clients, out
 
 
-def download_musicdl(client, cand, outdir, want_mp3, bitrate, tmpdir):
+def download_musicdl(client_or_map, cand, outdir, want_mp3, bitrate, tmpdir):
+    apply_requests_default_timeout(20)
     info = cand.raw
     ext = str(info.ext or "mp3").lower().lstrip(".")
     base = "%s - %s" % (safe_name(info.singers), safe_name(info.song_name))
     raw_target = os.path.join(tmpdir, "%s.%s" % (base, ext))
     info._save_path = raw_target
 
+    if isinstance(client_or_map, dict):
+        src_key = SOURCE_ALIASES.get(str(cand.source or "").lower(), "")
+        client = client_or_map.get(src_key) or next(iter(client_or_map.values()), None)
+    else:
+        client = client_or_map
+    if not client:
+        raise RuntimeError("musicdl 客户端不可用")
+
     downloaded = client.download(song_infos=[info])
     drop_stray_pkl(outdir)
-    if not downloaded or not os.path.exists(raw_target):
-        raise RuntimeError("musicdl 下载失败")
+    drop_stray_pkl(tmpdir)
+    if not os.path.exists(raw_target):
+        # 兜底：部分 musicdl 版本会把文件写入 work_dir 子目录
+        fallback_files = [
+            p for p in glob.glob(os.path.join(tmpdir, "**", "*.*"), recursive=True)
+            if os.path.splitext(p)[1].lower() in AUDIO_EXTS and os.path.getsize(p) >= MIN_AUDIO_BYTES
+        ]
+        if fallback_files:
+            raw_target = fallback_files[0]
+        elif not downloaded:
+            raise RuntimeError("musicdl 下载失败")
+        else:
+            raise RuntimeError("musicdl 未生成有效音频文件")
 
     if want_mp3:
         target = os.path.join(outdir, base + ".mp3")
@@ -804,9 +1019,21 @@ def main():
     client = None
     candidates = []
     try:
-        if args.engine in ("auto", "musicdl"):
+        # -l（仅列表预览）快速通道：先走酷我轻量直连检索（~0.5-1.5s），命中即刻返回，避免 musicdl 逐条探测链接耗时 10-20s
+        if args.list and args.engine in ("auto", "musicdl") and "KuwoMusicClient" in sources:
+            candidates = search_kuwo_fast(keyword, limit=max(8, args.number * 2), timeout=5)
+            if candidates:
+                print("[fetch] 快速通道命中 %d 个候选（来源 kuwo）" % len(candidates))
+
+        if not candidates and args.engine in ("auto", "musicdl"):
             try:
-                client, candidates = search_musicdl(keyword, sources, work_dir)
+                req_to = 6 if args.list else 12
+                wall_to = 9 if args.list else 18
+                sz = 4 if args.list else 5
+                client, candidates = search_musicdl(
+                    keyword, sources, work_dir,
+                    search_size=sz, req_timeout=req_to, wall_timeout=wall_to,
+                )
             except Exception as err:
                 print("[fetch] musicdl 搜索异常: %s" % err, file=sys.stderr)
                 candidates = []
@@ -814,9 +1041,11 @@ def main():
                 print("[fetch] musicdl 命中 %d 个候选（来源 %s）" % (len(candidates), ",".join(sources)))
 
         if args.engine == "ytdlp" or (args.engine == "auto" and not candidates):
-            if args.engine == "auto":
-                print("[fetch] musicdl 无结果，回落到 yt-dlp（%s）" % ",".join(platforms))
-            candidates += search_ytdlp(keyword, platforms, args.number, cookies)
+            if platforms:
+                if args.engine == "auto":
+                    print("[fetch] musicdl 无结果，回落到 yt-dlp（%s）" % ",".join(platforms))
+                yt_timeout = 12 if args.list else 30
+                candidates += search_ytdlp(keyword, platforms, args.number, cookies, timeout=yt_timeout)
 
         if not candidates:
             print("[fetch] 无可用候选: %s" % keyword, file=sys.stderr)
@@ -836,15 +1065,25 @@ def main():
                 print("[fetch] 排除非原曲候选: %s - %s（含「%s」）" % (c.artist, c.title, bad[0]))
                 continue
             kept.append(c)
-        candidates = kept
+        # 仅在有剩余时过滤；若仅预览全部都是 live/伴奏，避免误杀
+        if kept or not args.list:
+            candidates = kept
 
         matched = [c for c in candidates if relevance_ok(c, tokens)]
         if not matched:
-            print("[fetch] 候选都跟关键词对不上，已放弃（宁可缺歌也不下错歌）: %s" % keyword,
-                  file=sys.stderr)
-            for c in candidates[:3]:
-                print("         疑似无关结果: %s - %s" % (c.artist, c.title), file=sys.stderr)
-            return 5
+            if args.list and candidates:
+                # 预览模式下放宽：至少命中任一关键词即展示，方便用户判断搜错原因
+                norm_tokens = [norm(t) for t in tokens if norm(t)]
+                matched = [
+                    c for c in candidates
+                    if any(nt in norm(c.title + " " + c.artist) for nt in norm_tokens)
+                ]
+            if not matched:
+                print("[fetch] 候选都跟关键词对不上，已放弃（宁可缺歌也不下错歌）: %s" % keyword,
+                      file=sys.stderr)
+                for c in candidates[:3]:
+                    print("         疑似无关结果: %s - %s" % (c.artist, c.title), file=sys.stderr)
+                return 5
         candidates = matched
         candidates.sort(key=lambda c: rank_score(c, tokens), reverse=True)
 

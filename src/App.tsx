@@ -14,6 +14,7 @@ import {
   Loader2,
   Maximize2,
   Mic2,
+  Moon,
   Pause,
   Play,
   Plus,
@@ -42,9 +43,15 @@ import {
   CreatePlaylistModal,
   LocalScanModal,
 } from './components/PlaylistModals';
+import {QueuePanel} from './components/QueuePanel';
+import {
+  formatSleepCountdown,
+  type SleepTimerMode,
+  SleepTimerModal,
+} from './components/SleepTimerModal';
 import {WishlistModal} from './components/WishlistModal';
 import {PWAInstallButton} from './components/PWAInstallButton';
-import {formatAudioSpec, formatDuration, TrackRow} from './components/TrackRow';
+import {formatDuration, TrackRow} from './components/TrackRow';
 import {useOnlineStatus} from './hooks/useOnlineStatus';
 import {audioEngine, EQ_PRESETS} from './services/audioEngine';
 import {extractAccentColor} from './services/colorExtractor';
@@ -160,8 +167,11 @@ export default function App() {
   const [musicDir, setMusicDir] = useState('');
   const [discoverLoading, setDiscoverLoading] = useState(true);
 
-  // Playback state
-  const [queue, setQueue] = useState<Track[]>([]);
+  // Playback & redesigned two-tier queue state
+  const [manualQueue, setManualQueue] = useState<Track[]>([]);
+  const [contextQueue, setContextQueue] = useState<Track[]>([]);
+  const [contextLabel, setContextLabel] = useState<string>('曲库列表');
+  const [shuffledOrder, setShuffledOrder] = useState<Track[]>([]);
   const [currentTrack, setCurrentTrack] = useState<Track | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -178,10 +188,17 @@ export default function App() {
   const [eqGains, setEqGains] = useState<number[]>(EQ_PRESETS[0].gains);
   const [eqPresetId, setEqPresetId] = useState<string>('flat');
 
+  // Sleep Timer state
+  const [sleepTimerModalOpen, setSleepTimerModalOpen] = useState(false);
+  const [sleepTimerMode, setSleepTimerMode] = useState<SleepTimerMode>('off');
+  const [sleepTimerEndAt, setSleepTimerEndAt] = useState<number | null>(null);
+  const [sleepTimerRemainingSec, setSleepTimerRemainingSec] = useState(0);
+
   // Downloads & Modals
   const [downloadProgressMap, setDownloadProgressMap] = useState<Record<string, number>>({});
   const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
   const [nowPlayingInitialTab, setNowPlayingInitialTab] = useState<'cover' | 'lyrics' | 'eq'>('cover');
+  const [eqModalOpen, setEqModalOpen] = useState(false);
   const [queueOpen, setQueueOpen] = useState(false);
   const [createPlaylistOpen, setCreatePlaylistOpen] = useState(false);
   const [playlistTargetTrack, setPlaylistTargetTrack] = useState<Track | null>(null);
@@ -197,6 +214,7 @@ export default function App() {
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   const trackStartTimeRef = useRef<number>(0);
+  const playHistoryRef = useRef<Track[]>([]);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -529,8 +547,46 @@ export default function App() {
     []
   );
 
+  const buildShuffledTracks = useCallback((list: Track[], excludeId?: string) => {
+    const arr = list.filter((t) => t.id !== excludeId);
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    return arr;
+  }, []);
+
+  const dedupTracks = useCallback((list: Track[]) => {
+    const seen = new Set<string>();
+    const out: Track[] = [];
+    for (const item of list) {
+      if (!item || seen.has(item.id)) continue;
+      seen.add(item.id);
+      out.push(item);
+    }
+    return out;
+  }, []);
+
+  const upcomingContextTracks = useMemo(() => {
+    if (contextQueue.length === 0) return [];
+    if (playMode === 'shuffle') {
+      const remaining = shuffledOrder.filter((t) => t.id !== currentTrack?.id);
+      if (remaining.length > 0) return remaining;
+      return contextQueue.filter((t) => t.id !== currentTrack?.id);
+    }
+    if (!currentTrack) return contextQueue;
+    const idx = contextQueue.findIndex((t) => t.id === currentTrack.id);
+    if (idx === -1) return contextQueue.filter((t) => t.id !== currentTrack.id);
+    return contextQueue.slice(idx + 1);
+  }, [contextQueue, currentTrack, playMode, shuffledOrder]);
+
   const playTrack = useCallback(
-    async (track: Track, sourceList?: Track[]) => {
+    async (
+      track: Track,
+      sourceList?: Track[],
+      label?: string,
+      options?: {skipHistory?: boolean}
+    ) => {
       setPlaybackError(null);
 
       if (currentTrack && currentTrack.id !== track.id) {
@@ -538,12 +594,30 @@ export default function App() {
         if (elapsed > 2 && elapsed < 20) {
           void reportListenEvent(currentTrack, false, true);
         }
+        if (!options?.skipHistory) {
+          playHistoryRef.current = [...playHistoryRef.current.slice(-49), currentTrack];
+        }
       }
 
       if (sourceList && sourceList.length > 0) {
-        setQueue(sourceList);
-      } else if (!queue.some((t) => t.id === track.id)) {
-        setQueue((prev) => [track, ...prev]);
+        const cleanList = dedupTracks(sourceList);
+        setContextQueue(cleanList);
+        if (label) setContextLabel(label);
+        if (playMode === 'shuffle') {
+          setShuffledOrder(buildShuffledTracks(cleanList, track.id));
+        } else {
+          setShuffledOrder([]);
+        }
+      } else {
+        if (contextQueue.length === 0) {
+          setContextQueue([track]);
+        }
+        if (playMode === 'shuffle') {
+          setShuffledOrder((prev) => {
+            const filtered = prev.filter((t) => t.id !== track.id);
+            return filtered.length > 0 ? filtered : buildShuffledTracks(contextQueue, track.id);
+          });
+        }
       }
 
       setCurrentTrack(track);
@@ -571,43 +645,185 @@ export default function App() {
       setLyrics(lyr);
       setLyricsLoading(false);
     },
-    [currentTrack, fetchLyricsForTrack, queue, reportListenEvent]
+    [
+      buildShuffledTracks,
+      contextQueue,
+      currentTrack,
+      dedupTracks,
+      fetchLyricsForTrack,
+      playMode,
+      reportListenEvent,
+    ]
   );
 
-  const handleNext = useCallback(() => {
-    if (queue.length === 0) return;
-    if (playMode === 'repeat-one' && currentTrack) {
-      audioEngine.seek(0);
-      void audioEngine.play();
-      return;
-    }
-    if (playMode === 'shuffle' && queue.length > 1) {
-      const others = queue.filter((t) => t.id !== currentTrack?.id);
-      const rand = others[Math.floor(Math.random() * others.length)];
-      if (rand) void playTrack(rand);
-      return;
-    }
-    const idx = queue.findIndex((t) => t.id === currentTrack?.id);
-    const nextIdx = idx + 1;
-    if (nextIdx < queue.length) {
-      void playTrack(queue[nextIdx]);
-    } else if (playMode === 'repeat-all') {
-      void playTrack(queue[0]);
-    } else {
+  const handlePlayNext = useCallback(
+    (track: Track) => {
+      setManualQueue((prev) => [track, ...prev.filter((t) => t.id !== track.id)]);
+      showToast(`「${track.title}」将作为下一首播放`);
+    },
+    [showToast]
+  );
+
+  const handleAddToQueue = useCallback(
+    (track: Track) => {
+      setManualQueue((prev) => {
+        if (prev.some((t) => t.id === track.id)) return prev;
+        return [...prev, track];
+      });
+      showToast(`已将「${track.title}」加入播放队列`);
+    },
+    [showToast]
+  );
+
+  const handleMoveManual = useCallback((index: number, delta: -1 | 1) => {
+    setManualQueue((prev) => {
+      const target = index + delta;
+      if (index < 0 || target < 0 || target >= prev.length) return prev;
+      const next = [...prev];
+      [next[index], next[target]] = [next[target], next[index]];
+      return next;
+    });
+  }, []);
+
+  const handleRemoveManual = useCallback((index: number) => {
+    setManualQueue((prev) => prev.filter((_, idx) => idx !== index));
+  }, []);
+
+  const handlePromoteToNext = useCallback(
+    (track: Track) => {
+      setShuffledOrder((prev) => prev.filter((t) => t.id !== track.id));
+      setManualQueue((prev) => [track, ...prev.filter((t) => t.id !== track.id)]);
+      showToast(`已将「${track.title}」置顶为下一首`);
+    },
+    [showToast]
+  );
+
+  const handleRemoveContextTrack = useCallback((trackId: string) => {
+    setContextQueue((prev) => prev.filter((t) => t.id !== trackId));
+    setShuffledOrder((prev) => prev.filter((t) => t.id !== trackId));
+  }, []);
+
+  const handleClearUpcoming = useCallback(() => {
+    setManualQueue([]);
+    setShuffledOrder([]);
+    setContextQueue(currentTrack ? [currentTrack] : []);
+    showToast('已清空后续待播队列');
+  }, [currentTrack, showToast]);
+
+  const handleNext = useCallback(
+    (isAutoAdvance = false) => {
+      if (isAutoAdvance && playMode === 'repeat-one' && currentTrack) {
+        audioEngine.seek(0);
+        void audioEngine.play();
+        return;
+      }
+
+      if (manualQueue.length > 0) {
+        const [nextManual, ...restManual] = manualQueue;
+        setManualQueue(restManual);
+        void playTrack(nextManual);
+        return;
+      }
+
+      if (playMode === 'shuffle') {
+        const nextList =
+          shuffledOrder.length > 0
+            ? shuffledOrder.filter((t) => t.id !== currentTrack?.id)
+            : buildShuffledTracks(contextQueue, currentTrack?.id);
+        if (nextList.length > 0) {
+          const [nextTrack, ...rest] = nextList;
+          setShuffledOrder(rest);
+          void playTrack(nextTrack);
+          return;
+        }
+      }
+
+      if (upcomingContextTracks.length > 0) {
+        void playTrack(upcomingContextTracks[0]);
+        return;
+      }
+
+      if (playMode === 'repeat-all' && contextQueue.length > 0) {
+        void playTrack(contextQueue[0]);
+        return;
+      }
+
       setIsPlaying(false);
-    }
-  }, [currentTrack, playMode, playTrack, queue]);
+    },
+    [
+      buildShuffledTracks,
+      contextQueue,
+      currentTrack,
+      manualQueue,
+      playMode,
+      playTrack,
+      shuffledOrder,
+      upcomingContextTracks,
+    ]
+  );
 
   const handlePrev = useCallback(() => {
-    if (queue.length === 0) return;
     if (currentTime > 4) {
       audioEngine.seek(0);
       return;
     }
-    const idx = queue.findIndex((t) => t.id === currentTrack?.id);
-    const prevIdx = idx > 0 ? idx - 1 : queue.length - 1;
-    void playTrack(queue[prevIdx]);
-  }, [currentTime, currentTrack, playTrack, queue]);
+    const prevFromHistory = playHistoryRef.current.pop();
+    if (prevFromHistory) {
+      void playTrack(prevFromHistory, undefined, undefined, {skipHistory: true});
+      return;
+    }
+    if (contextQueue.length === 0) return;
+    const idx = contextQueue.findIndex((t) => t.id === currentTrack?.id);
+    const prevIdx = idx > 0 ? idx - 1 : contextQueue.length - 1;
+    void playTrack(contextQueue[prevIdx], undefined, undefined, {skipHistory: true});
+  }, [contextQueue, currentTime, currentTrack, playTrack]);
+
+  // Sleep Timer countdown tick & auto fade-out pause
+  useEffect(() => {
+    if (sleepTimerMode !== 'countdown' || !sleepTimerEndAt) return;
+
+    const tick = () => {
+      const remMs = sleepTimerEndAt - Date.now();
+      if (remMs <= 0) {
+        setSleepTimerMode('off');
+        setSleepTimerEndAt(null);
+        setSleepTimerRemainingSec(0);
+        audioEngine.fadeOutAndPause(volume, 1800);
+        showToast('定时关闭时间到，已为您暂停播放');
+        return;
+      }
+      setSleepTimerRemainingSec(Math.ceil(remMs / 1000));
+    };
+
+    tick();
+    const id = window.setInterval(tick, 500);
+    return () => window.clearInterval(id);
+  }, [sleepTimerMode, sleepTimerEndAt, showToast, volume]);
+
+  const handleSelectSleepMinutes = useCallback(
+    (minutes: number) => {
+      const endAt = Date.now() + minutes * 60 * 1000;
+      setSleepTimerMode('countdown');
+      setSleepTimerEndAt(endAt);
+      setSleepTimerRemainingSec(minutes * 60);
+      showToast(`已开启定时关闭：${minutes} 分钟后暂停播放`);
+    },
+    [showToast]
+  );
+
+  const handleSelectSleepEndOfTrack = useCallback(() => {
+    setSleepTimerMode('end-of-track');
+    setSleepTimerEndAt(null);
+    setSleepTimerRemainingSec(0);
+    showToast('已设定：当前歌曲播完后自动暂停');
+  }, [showToast]);
+
+  const handleCancelSleepTimer = useCallback(() => {
+    setSleepTimerMode('off');
+    setSleepTimerEndAt(null);
+    setSleepTimerRemainingSec(0);
+    showToast('已关闭定时停止');
+  }, [showToast]);
 
   useEffect(() => {
     const el = audioEngine.getElement();
@@ -624,7 +840,15 @@ export default function App() {
       if (currentTrack) {
         void reportListenEvent(currentTrack, true, false);
       }
-      handleNext();
+      if (sleepTimerMode === 'end-of-track') {
+        setSleepTimerMode('off');
+        setSleepTimerEndAt(null);
+        setSleepTimerRemainingSec(0);
+        setIsPlaying(false);
+        showToast('当前歌曲播放完毕，定时关闭已暂停播放');
+        return;
+      }
+      handleNext(true);
     };
     const onError = () => {
       setIsPlaying(false);
@@ -643,7 +867,7 @@ export default function App() {
         onPlay: () => void audioEngine.play(),
         onPause: () => audioEngine.pause(),
         onPrev: handlePrev,
-        onNext: handleNext,
+        onNext: () => handleNext(false),
         onSeek: (t) => audioEngine.seek(t),
       });
     }
@@ -656,7 +880,7 @@ export default function App() {
       el.removeEventListener('ended', onEnded);
       el.removeEventListener('error', onError);
     };
-  }, [currentTrack, handleNext, handlePrev, reportListenEvent]);
+  }, [currentTrack, handleNext, handlePrev, reportListenEvent, showToast, sleepTimerMode]);
 
   const togglePlayPause = useCallback(async () => {
     if (!currentTrack) {
@@ -920,6 +1144,9 @@ export default function App() {
     const order: PlayMode[] = ['repeat-all', 'repeat-one', 'shuffle', 'sequence'];
     const next = order[(order.indexOf(playMode) + 1) % order.length];
     setPlayMode(next);
+    if (next === 'shuffle' && contextQueue.length > 0) {
+      setShuffledOrder(buildShuffledTracks(contextQueue, currentTrack?.id));
+    }
     const labels: Record<PlayMode, string> = {
       'repeat-all': '列表循环',
       'repeat-one': '单曲循环',
@@ -930,19 +1157,38 @@ export default function App() {
   };
 
   const openStage = (tab: 'cover' | 'lyrics' | 'eq' = 'cover') => {
+    if (!currentTrack && tab === 'eq') {
+      setEqModalOpen((v) => !v);
+      return;
+    }
+    if (nowPlayingOpen && nowPlayingInitialTab === tab && tab !== 'cover') {
+      setNowPlayingOpen(false);
+      return;
+    }
     setNowPlayingInitialTab(tab);
     setNowPlayingOpen(true);
   };
 
   const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
 
-  // Compute next tracks in queue for Spotify Right Panel
+  useEffect(() => {
+    if (!queueOpen && !eqModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setQueueOpen(false);
+        setEqModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [queueOpen, eqModalOpen]);
+
+  // Compute next tracks preview for Spotify Right Dock (combines priority manual queue + context)
   const upNextTracks = useMemo(() => {
-    if (queue.length === 0) return [];
-    const idx = currentTrack ? queue.findIndex((t) => t.id === currentTrack.id) : -1;
-    if (idx === -1) return queue.slice(0, 4);
-    return queue.slice(idx + 1, idx + 5);
-  }, [currentTrack, queue]);
+    const combined = [...manualQueue, ...upcomingContextTracks];
+    return combined.slice(0, 4);
+  }, [manualQueue, upcomingContextTracks]);
+  const totalUpcomingCount = manualQueue.length + upcomingContextTracks.length;
 
   const renderTrackTableHeader = () => (
     <div className="hidden sm:flex items-center gap-3 px-4 py-2 mb-1 border-b border-white/[0.08] text-xs font-medium text-[#B3B3B3] select-none">
@@ -1752,10 +1998,18 @@ export default function App() {
                             isLiked={likedSet.has(track.id)}
                             isOfflineCached={offlineIdsSet.has(track.id)}
                             downloadProgress={downloadProgressMap[track.id]}
-                            onPlay={(t) => void playTrack(t, discoverFilteredTracks)}
+                            onPlay={(t) =>
+                              void playTrack(
+                                t,
+                                discoverFilteredTracks,
+                                selectedGenre === '全部' ? '云端曲库精选' : selectedGenre
+                              )
+                            }
                             onToggleLike={(t) => void handleToggleLike(t)}
                             onDownloadOffline={(t) => void handleDownloadOffline(t)}
                             onAddToPlaylist={(t) => setPlaylistTargetTrack(t)}
+                            onPlayNext={handlePlayNext}
+                            onAddToQueue={handleAddToQueue}
                             resolvedCategory={classifyTrack(track)}
                             categoryOptions={TRACK_CATEGORIES}
                             onChangeCategory={(t, cat) => void handleChangeTrackCategory(t, cat)}
@@ -1961,10 +2215,12 @@ export default function App() {
                               isLiked={likedSet.has(track.id)}
                               isOfflineCached={offlineIdsSet.has(track.id)}
                               downloadProgress={downloadProgressMap[track.id]}
-                              onPlay={(t) => void playTrack(t, searchResults)}
+                              onPlay={(t) => void playTrack(t, searchResults, `搜索「${searchQuery}」`)}
                               onToggleLike={(t) => void handleToggleLike(t)}
                               onDownloadOffline={(t) => void handleDownloadOffline(t)}
                               onAddToPlaylist={(t) => setPlaylistTargetTrack(t)}
+                              onPlayNext={handlePlayNext}
+                              onAddToQueue={handleAddToQueue}
                             />
                           ))}
                         </div>
@@ -1985,10 +2241,12 @@ export default function App() {
                             isLiked={likedSet.has(track.id)}
                             isOfflineCached={offlineIdsSet.has(track.id)}
                             downloadProgress={downloadProgressMap[track.id]}
-                            onPlay={(t) => void playTrack(t, searchResults)}
+                            onPlay={(t) => void playTrack(t, searchResults, `搜索「${searchQuery}」`)}
                             onToggleLike={(t) => void handleToggleLike(t)}
                             onDownloadOffline={(t) => void handleDownloadOffline(t)}
                             onAddToPlaylist={(t) => setPlaylistTargetTrack(t)}
+                            onPlayNext={handlePlayNext}
+                            onAddToQueue={handleAddToQueue}
                           />
                         ))}
                       </div>
@@ -2288,10 +2546,12 @@ export default function App() {
                           isLiked={likedSet.has(track.id)}
                           isOfflineCached={offlineIdsSet.has(track.id)}
                           downloadProgress={downloadProgressMap[track.id]}
-                          onPlay={(t) => void playTrack(t, offlineTracks)}
+                          onPlay={(t) => void playTrack(t, offlineTracks, '离线已下载')}
                           onToggleLike={(t) => void handleToggleLike(t)}
                           onDownloadOffline={(t) => void handleDownloadOffline(t)}
                           onAddToPlaylist={(t) => setPlaylistTargetTrack(t)}
+                          onPlayNext={handlePlayNext}
+                          onAddToQueue={handleAddToQueue}
                         />
                       ))
                     )}
@@ -2432,10 +2692,22 @@ export default function App() {
                           isLiked={likedSet.has(track.id)}
                           isOfflineCached={offlineIdsSet.has(track.id)}
                           downloadProgress={downloadProgressMap[track.id]}
-                          onPlay={(t) => void playTrack(t, displayedLibraryTracks)}
+                          onPlay={(t) =>
+                            void playTrack(
+                              t,
+                              displayedLibraryTracks,
+                              libraryFilter === 'server'
+                                ? '个人云服务器曲库'
+                                : libraryFilter === 'local'
+                                ? '本机无损音乐'
+                                : '全部本地与云端音乐'
+                            )
+                          }
                           onToggleLike={(t) => void handleToggleLike(t)}
                           onDownloadOffline={(t) => void handleDownloadOffline(t)}
                           onAddToPlaylist={(t) => setPlaylistTargetTrack(t)}
+                          onPlayNext={handlePlayNext}
+                          onAddToQueue={handleAddToQueue}
                           onRemoveFromView={
                             track.source === 'local'
                               ? async (t) => {
@@ -2561,10 +2833,18 @@ export default function App() {
                               isLiked={likedSet.has(track.id)}
                               isOfflineCached={offlineIdsSet.has(track.id)}
                               downloadProgress={downloadProgressMap[track.id]}
-                              onPlay={(t) => void playTrack(t, activePlaylist.tracksSnapshot)}
+                              onPlay={(t) =>
+                                void playTrack(
+                                  t,
+                                  activePlaylist.tracksSnapshot,
+                                  activePlaylist.name
+                                )
+                              }
                               onToggleLike={(t) => void handleToggleLike(t)}
                               onDownloadOffline={(t) => void handleDownloadOffline(t)}
                               onAddToPlaylist={(t) => setPlaylistTargetTrack(t)}
+                              onPlayNext={handlePlayNext}
+                              onAddToQueue={handleAddToQueue}
                               onRemoveFromView={(t) =>
                                 void handleRemoveTrackFromPlaylist(activePlaylist.id, t.id)
                               }
@@ -2633,10 +2913,12 @@ export default function App() {
                           isPlaying={isPlaying}
                           isLiked={likedSet.has(track.id)}
                           isOfflineCached={true}
-                          onPlay={(t) => void playTrack(t, offlineTracks)}
+                          onPlay={(t) => void playTrack(t, offlineTracks, '已下载的音乐')}
                           onToggleLike={(t) => void handleToggleLike(t)}
                           onDownloadOffline={() => {}}
                           onAddToPlaylist={(t) => setPlaylistTargetTrack(t)}
+                          onPlayNext={handlePlayNext}
+                          onAddToQueue={handleAddToQueue}
                           onRemoveFromView={async (t) => {
                             await removeOfflineTrack(t.id);
                             await refreshLocalAndOffline();
@@ -2690,7 +2972,7 @@ export default function App() {
                   rightDockTab === 'queue' ? 'bg-white text-black' : 'text-[#B3B3B3] hover:text-white'
                 }`}
               >
-                队列 ({queue.length})
+                队列 ({totalUpcomingCount})
               </button>
             </div>
             {currentTrack && (
@@ -2798,13 +3080,13 @@ export default function App() {
                           onClick={() => setRightDockTab('queue')}
                           className="text-xs font-semibold text-[#B3B3B3] hover:text-white cursor-pointer"
                         >
-                          查看全部
+                          查看全部 ({totalUpcomingCount})
                         </button>
                       </div>
                       <div className="space-y-1.5">
-                        {upNextTracks.slice(0, 3).map((t) => (
+                        {upNextTracks.slice(0, 3).map((t, i) => (
                           <button
-                            key={t.id}
+                            key={`upnext_${t.id}_${i}`}
                             type="button"
                             onClick={() => void playTrack(t)}
                             className="w-full flex items-center gap-2.5 p-1.5 rounded hover:bg-white/[0.08] text-left cursor-pointer"
@@ -2831,63 +3113,30 @@ export default function App() {
             </div>
           ) : (
             <div className="flex-1 flex flex-col min-h-0 p-3">
-              <div className="flex items-center justify-between mb-2 px-1">
-                <span className="text-xs font-bold text-[#B3B3B3]">播放队列</span>
-                {queue.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setQueue([])}
-                    className="text-xs font-semibold text-[#B3B3B3] hover:text-white cursor-pointer"
-                  >
-                    清空队列
-                  </button>
-                )}
-              </div>
-              <div className="flex-1 overflow-y-auto space-y-1">
-                {queue.length === 0 ? (
-                  <p className="text-xs text-[#B3B3B3] text-center py-10">当前队列为空</p>
-                ) : (
-                  queue.map((t) => {
-                    const active = currentTrack?.id === t.id;
-                    return (
-                      <div
-                        key={t.id}
-                        className={`flex items-center gap-2.5 px-2 py-1.5 rounded-md ${
-                          active ? 'bg-white/[0.1]' : 'hover:bg-white/[0.06]'
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => void playTrack(t)}
-                          className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer"
-                        >
-                          <div className="w-9 h-9 rounded overflow-hidden shrink-0">
-                            <CoverArt src={t.artwork} alt={t.title} className="w-full h-full" size="sm" />
-                          </div>
-                          <div className="min-w-0">
-                            <p
-                              className={`text-xs font-semibold truncate ${
-                                active ? 'text-[#1ED760]' : 'text-white'
-                              }`}
-                            >
-                              {t.title}
-                            </p>
-                            <p className="text-[11px] text-[#B3B3B3] truncate">{t.artist}</p>
-                          </div>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setQueue((prev) => prev.filter((item) => item.id !== t.id))}
-                          aria-label="移出队列"
-                          className="w-7 h-7 flex items-center justify-center text-[#7C7C7C] hover:text-white cursor-pointer"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    );
-                  })
-                )}
-              </div>
+              <QueuePanel
+                currentTrack={currentTrack}
+                isPlaying={isPlaying}
+                playMode={playMode}
+                manualQueue={manualQueue}
+                upcomingContextTracks={upcomingContextTracks}
+                contextLabel={contextLabel}
+                onTogglePlay={() => void togglePlayPause()}
+                onCyclePlayMode={cyclePlayMode}
+                onPlayManual={(t, idx) => {
+                  handleRemoveManual(idx);
+                  void playTrack(t);
+                }}
+                onPlayContext={(t) => void playTrack(t)}
+                onMoveManual={handleMoveManual}
+                onRemoveManual={handleRemoveManual}
+                onClearManual={() => {
+                  setManualQueue([]);
+                  showToast('已清空插队列表');
+                }}
+                onPromoteToNext={handlePromoteToNext}
+                onRemoveContextTrack={handleRemoveContextTrack}
+                onClearUpcoming={handleClearUpcoming}
+              />
             </div>
           )}
         </aside>
@@ -2980,7 +3229,7 @@ export default function App() {
 
             <button
               type="button"
-              onClick={handleNext}
+              onClick={() => handleNext(false)}
               aria-label="下一曲"
               className="w-8 h-8 flex items-center justify-center text-[#B3B3B3] hover:text-white cursor-pointer"
             >
@@ -2992,7 +3241,11 @@ export default function App() {
               onClick={() => currentTrack && openStage('lyrics')}
               aria-label="同步歌词"
               title="同步歌词"
-              className="w-8 h-8 flex items-center justify-center text-[#B3B3B3] hover:text-white cursor-pointer"
+              className={`w-8 h-8 flex items-center justify-center cursor-pointer ${
+                nowPlayingOpen && nowPlayingInitialTab === 'lyrics'
+                  ? 'text-[#1ED760]'
+                  : 'text-[#B3B3B3] hover:text-white'
+              }`}
             >
               <Mic2 className="w-4 h-4" />
             </button>
@@ -3026,32 +3279,62 @@ export default function App() {
           </div>
         </div>
 
-        {/* Right: Lyrics, Queue, EQ, Volume, Fullscreen */}
-        <div className="flex items-center justify-end gap-1 w-[30%] min-w-[200px]">
+        {/* Right: Lyrics, Sleep Timer, Queue, EQ, Volume, Fullscreen */}
+        <div className="flex items-center justify-end gap-1 w-[30%] min-w-[230px]">
           <button
             type="button"
             onClick={() => currentTrack && openStage('lyrics')}
             title="全屏歌词"
             aria-label="全屏歌词"
-            className="w-9 h-9 flex items-center justify-center text-[#B3B3B3] hover:text-white cursor-pointer"
+            className={`w-9 h-9 flex items-center justify-center cursor-pointer ${
+              nowPlayingOpen && nowPlayingInitialTab === 'lyrics'
+                ? 'text-[#1ED760]'
+                : 'text-[#B3B3B3] hover:text-white'
+            }`}
           >
             <Mic2 className="w-4 h-4" />
           </button>
           <button
             type="button"
-            onClick={() => setQueueOpen(true)}
+            onClick={() => setSleepTimerModalOpen(true)}
+            title="定时关闭"
+            aria-label="定时关闭"
+            className={`h-9 px-2 rounded-full inline-flex items-center justify-center gap-1 cursor-pointer ${
+              sleepTimerMode !== 'off'
+                ? 'text-[#1ED760] bg-[#1ED760]/10'
+                : 'text-[#B3B3B3] hover:text-white'
+            }`}
+          >
+            <Moon className="w-4 h-4 shrink-0" />
+            {sleepTimerMode !== 'off' && (
+              <span className="text-[11px] font-mono-num font-bold whitespace-nowrap">
+                {sleepTimerMode === 'end-of-track'
+                  ? '本首'
+                  : formatSleepCountdown(sleepTimerRemainingSec)}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setQueueOpen((v) => !v)}
             title="播放队列"
             aria-label="播放队列"
-            className="w-9 h-9 flex items-center justify-center text-[#B3B3B3] hover:text-white cursor-pointer"
+            className={`w-9 h-9 flex items-center justify-center cursor-pointer ${
+              queueOpen ? 'text-[#1ED760]' : 'text-[#B3B3B3] hover:text-white'
+            }`}
           >
             <ListMusic className="w-4 h-4" />
           </button>
           <button
             type="button"
-            onClick={() => currentTrack && openStage('eq')}
+            onClick={() => openStage('eq')}
             title="均衡器"
             aria-label="均衡器"
-            className="w-9 h-9 flex items-center justify-center text-[#B3B3B3] hover:text-white cursor-pointer"
+            className={`w-9 h-9 flex items-center justify-center cursor-pointer ${
+              (nowPlayingOpen && nowPlayingInitialTab === 'eq') || eqModalOpen
+                ? 'text-[#1ED760]'
+                : 'text-[#B3B3B3] hover:text-white'
+            }`}
           >
             <Sliders className="w-4 h-4" />
           </button>
@@ -3183,68 +3466,85 @@ export default function App() {
       {/* Queue Slide-over Drawer (Mobile & Desktop Quick View) */}
       {queueOpen && (
         <div
-          className="fixed inset-0 z-50 flex justify-end bg-black/75 backdrop-blur-sm"
+          className="fixed inset-0 z-[55] flex justify-end bg-black/75 backdrop-blur-sm"
           onClick={() => setQueueOpen(false)}
         >
           <div
             className="w-full max-w-sm bg-[#121212] border-l border-white/10 h-full p-5 flex flex-col"
+            style={{
+              paddingTop: 'max(1.25rem, env(safe-area-inset-top, 0px))',
+              paddingBottom: 'max(1.25rem, env(safe-area-inset-bottom, 0px))',
+            }}
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between pb-4 border-b border-white/[0.08]">
-              <h3 className="text-base font-bold text-white">播放队列 ({queue.length})</h3>
+            <div className="flex items-center justify-between pb-3 mb-3 border-b border-white/[0.08]">
+              <h3 className="text-base font-bold text-white">播放队列</h3>
               <button
                 type="button"
                 onClick={() => setQueueOpen(false)}
-                className="min-w-[40px] min-h-[40px] flex items-center justify-center text-[#B3B3B3] hover:text-white cursor-pointer"
+                aria-label="关闭播放队列"
+                className="min-w-[44px] min-h-[44px] -mr-2 rounded-full flex items-center justify-center text-[#B3B3B3] hover:text-white hover:bg-white/10 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="flex-1 overflow-y-auto py-3 space-y-1">
-              {queue.length === 0 ? (
-                <p className="text-sm text-[#B3B3B3] text-center py-10">队列暂无曲目</p>
-              ) : (
-                queue.map((t) => {
-                  const active = currentTrack?.id === t.id;
-                  return (
-                    <div
-                      key={t.id}
-                      className={`flex items-center gap-3 px-2.5 py-2 rounded-md ${
-                        active ? 'bg-white/[0.1]' : 'hover:bg-white/[0.06]'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => void playTrack(t)}
-                        className="flex-1 min-w-0 flex items-center gap-3 text-left cursor-pointer"
-                      >
-                        <div className="w-10 h-10 rounded overflow-hidden shrink-0">
-                          <CoverArt src={t.artwork} alt={t.title} className="w-full h-full" size="sm" />
-                        </div>
-                        <div className="min-w-0">
-                          <p
-                            className={`text-sm font-semibold truncate ${
-                              active ? 'text-[#1ED760]' : 'text-white'
-                            }`}
-                          >
-                            {t.title}
-                          </p>
-                          <p className="text-xs text-[#B3B3B3] truncate">{t.artist}</p>
-                        </div>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setQueue((prev) => prev.filter((item) => item.id !== t.id))}
-                        aria-label="移出队列"
-                        className="min-w-[40px] min-h-[40px] flex items-center justify-center text-[#7C7C7C] hover:text-rose-400 cursor-pointer"
-                      >
-                        <X className="w-4 h-4" />
-                      </button>
-                    </div>
-                  );
-                })
-              )}
-            </div>
+            <QueuePanel
+              currentTrack={currentTrack}
+              isPlaying={isPlaying}
+              playMode={playMode}
+              manualQueue={manualQueue}
+              upcomingContextTracks={upcomingContextTracks}
+              contextLabel={contextLabel}
+              onTogglePlay={() => void togglePlayPause()}
+              onCyclePlayMode={cyclePlayMode}
+              onPlayManual={(t, idx) => {
+                handleRemoveManual(idx);
+                void playTrack(t);
+              }}
+              onPlayContext={(t) => void playTrack(t)}
+              onMoveManual={handleMoveManual}
+              onRemoveManual={handleRemoveManual}
+              onClearManual={() => {
+                setManualQueue([]);
+                showToast('已清空插队列表');
+              }}
+              onPromoteToNext={handlePromoteToNext}
+              onRemoveContextTrack={handleRemoveContextTrack}
+              onClearUpcoming={handleClearUpcoming}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Standalone Quick Equalizer Modal (when opened without active fullscreen stage) */}
+      {eqModalOpen && (
+        <div
+          className="fixed inset-0 z-[55] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+          style={{
+            paddingTop: 'max(1rem, env(safe-area-inset-top, 0px))',
+            paddingBottom: 'max(1rem, env(safe-area-inset-bottom, 0px))',
+          }}
+          onClick={() => setEqModalOpen(false)}
+        >
+          <div className="w-full max-w-xl" onClick={(e) => e.stopPropagation()}>
+            <EqualizerPanel
+              gains={eqGains}
+              activePresetId={eqPresetId}
+              onSelectPreset={(id, gains) => {
+                setEqPresetId(id);
+                setEqGains(gains);
+                audioEngine.setEQGains(gains);
+              }}
+              onChangeBand={(idx, val) => {
+                const next = [...eqGains];
+                next[idx] = val;
+                setEqGains(next);
+                setEqPresetId('custom');
+                audioEngine.setEQGains(next);
+              }}
+              onClose={() => setEqModalOpen(false)}
+              closeLabel="关闭均衡器"
+            />
           </div>
         </div>
       )}
@@ -3266,10 +3566,12 @@ export default function App() {
         lyricsLoading={lyricsLoading}
         eqGains={eqGains}
         eqPresetId={eqPresetId}
+        sleepTimerMode={sleepTimerMode}
+        sleepTimerRemainingSec={sleepTimerRemainingSec}
         onClose={() => setNowPlayingOpen(false)}
         onTogglePlay={() => void togglePlayPause()}
         onPrev={handlePrev}
-        onNext={handleNext}
+        onNext={() => handleNext(false)}
         onSeek={(time) => audioEngine.seek(time)}
         onVolumeChange={(vol) => {
           setVolume(vol);
@@ -3291,6 +3593,7 @@ export default function App() {
           audioEngine.setEQGains(next);
         }}
         onOpenQueue={() => setQueueOpen(true)}
+        onOpenSleepTimer={() => setSleepTimerModalOpen(true)}
         onBindCustomLyrics={async (trackId, syncedLyrics, plainLyrics) => {
           const lines = parseLrcText(syncedLyrics || plainLyrics);
           const nextLyrics: SyncedLyricsResult = {
@@ -3314,6 +3617,17 @@ export default function App() {
           }
           showToast('已更新并保存该曲目的歌词匹配');
         }}
+      />
+
+      <SleepTimerModal
+        open={sleepTimerModalOpen}
+        mode={sleepTimerMode}
+        remainingSec={sleepTimerRemainingSec}
+        currentTrackTitle={currentTrack?.title}
+        onClose={() => setSleepTimerModalOpen(false)}
+        onSelectMinutes={handleSelectSleepMinutes}
+        onSelectEndOfTrack={handleSelectSleepEndOfTrack}
+        onCancelTimer={handleCancelSleepTimer}
       />
 
       {/* Modals */}
@@ -3458,13 +3772,19 @@ export default function App() {
                     label: '音效与均衡器',
                     Icon: Settings,
                     tone: 'text-white/85',
-                    run: () => {
-                      if (currentTrack) {
-                        openStage('eq');
-                      } else {
-                        showToast('先播放一首歌曲再调节音效');
-                      }
-                    },
+                    run: () => openStage('eq'),
+                  },
+                  {
+                    id: 'sleep',
+                    label:
+                      sleepTimerMode === 'end-of-track'
+                        ? '定时关闭（播完本首）'
+                        : sleepTimerMode === 'countdown'
+                        ? `定时关闭（剩余 ${formatSleepCountdown(sleepTimerRemainingSec)}）`
+                        : '定时关闭',
+                    Icon: Moon,
+                    tone: sleepTimerMode !== 'off' ? 'text-[#1ED760]' : 'text-white/85',
+                    run: () => setSleepTimerModalOpen(true),
                   },
                 ].map(({id, label, Icon, tone, run}) => (
                   <button

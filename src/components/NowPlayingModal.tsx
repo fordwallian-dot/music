@@ -9,6 +9,7 @@ import {
   ListMusic,
   Loader2,
   Mic2,
+  Moon,
   Pause,
   Play,
   Repeat,
@@ -26,6 +27,7 @@ import {parseLrcText} from '../services/localScanner';
 import type {LyricCandidate, PlayMode, SyncedLyricsResult, Track} from '../types/music';
 import {CoverArt} from './CoverArt';
 import {EqualizerPanel} from './EqualizerPanel';
+import {formatSleepCountdown, type SleepTimerMode} from './SleepTimerModal';
 import {formatAudioSpec, formatDuration} from './TrackRow';
 
 interface NowPlayingModalProps {
@@ -44,6 +46,8 @@ interface NowPlayingModalProps {
   lyricsLoading: boolean;
   eqGains: number[];
   eqPresetId: string;
+  sleepTimerMode?: SleepTimerMode;
+  sleepTimerRemainingSec?: number;
   onClose: () => void;
   onTogglePlay: () => void;
   onPrev: () => void;
@@ -56,6 +60,7 @@ interface NowPlayingModalProps {
   onSelectEqPreset: (presetId: string, gains: number[]) => void;
   onChangeEqBand: (idx: number, val: number) => void;
   onOpenQueue: () => void;
+  onOpenSleepTimer?: () => void;
   onBindCustomLyrics: (trackId: string, syncedLyrics: string | null, plainLyrics: string | null) => Promise<void>;
 }
 
@@ -75,6 +80,8 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = ({
   lyricsLoading,
   eqGains,
   eqPresetId,
+  sleepTimerMode = 'off',
+  sleepTimerRemainingSec = 0,
   onClose,
   onTogglePlay,
   onPrev,
@@ -87,6 +94,7 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = ({
   onSelectEqPreset,
   onChangeEqBand,
   onOpenQueue,
+  onOpenSleepTimer,
   onBindCustomLyrics,
 }) => {
   const [mobileTab, setMobileTab] = useState<'cover' | 'lyrics' | 'eq'>(initialTab);
@@ -110,6 +118,21 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = ({
       setMobileTab(initialTab);
     }
   }, [open, initialTab]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (matcherOpen) {
+          setMatcherOpen(false);
+        } else {
+          onClose();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, matcherOpen, onClose]);
 
   useEffect(() => {
     setLyricOffsetMs(0);
@@ -228,40 +251,84 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = ({
 
   const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
 
+  const handleClosePanelOrStage = () => {
+    const isNarrow = typeof window !== 'undefined' && window.innerWidth < 1024;
+    if (isNarrow && initialTab === 'cover' && mobileTab !== 'cover') {
+      setMobileTab('cover');
+    } else {
+      onClose();
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex flex-col bg-[#121212] overflow-hidden"
       style={{
+        paddingTop: 'env(safe-area-inset-top, 0px)',
+        paddingBottom: 'env(safe-area-inset-bottom, 0px)',
         background:
           'linear-gradient(180deg, rgba(var(--accent-rgb), 0.48) 0%, rgba(18, 18, 18, 0.96) 58%, #000000 100%)',
       }}
     >
       {/* Spotify Mobile & Desktop Header */}
-      <div className="relative z-10 flex items-center justify-between px-4 sm:px-8 h-14 shrink-0">
+      <div className="relative z-10 flex items-center justify-between px-3 sm:px-8 h-14 shrink-0 gap-2">
         <button
           type="button"
           onClick={onClose}
           aria-label="收起播放器"
-          className="min-w-[44px] min-h-[44px] flex items-center justify-center text-white/90 hover:text-white cursor-pointer"
+          title="收起播放器"
+          className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-white/90 hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
         >
           <ChevronDown className="w-7 h-7" />
         </button>
 
-        <div className="text-center min-w-0 px-3">
+        <div className="text-center min-w-0 flex-1 px-2">
           <p className="text-[11px] font-semibold text-white/75 truncate">
             正在播放来自「{track.album}」
           </p>
           <p className="text-[11px] font-mono-num text-white/55 truncate">{formatAudioSpec(track)}</p>
         </div>
 
-        <button
-          type="button"
-          onClick={onOpenQueue}
-          aria-label="打开播放队列"
-          className="min-w-[44px] min-h-[44px] flex items-center justify-center text-white/90 hover:text-white cursor-pointer"
-        >
-          <ListMusic className="w-5 h-5" />
-        </button>
+        <div className="flex items-center gap-0.5 shrink-0">
+          {onOpenSleepTimer && (
+            <button
+              type="button"
+              onClick={onOpenSleepTimer}
+              aria-label="定时关闭"
+              title="定时关闭"
+              className={`min-w-[44px] min-h-[44px] px-2 rounded-full flex items-center justify-center gap-1 hover:bg-white/10 cursor-pointer ${
+                sleepTimerMode !== 'off' ? 'text-[#1ED760]' : 'text-white/90 hover:text-white'
+              }`}
+            >
+              <Moon className="w-4 h-4 shrink-0" />
+              {sleepTimerMode !== 'off' && (
+                <span className="text-[10px] font-mono-num font-bold whitespace-nowrap">
+                  {sleepTimerMode === 'end-of-track'
+                    ? '本首'
+                    : formatSleepCountdown(sleepTimerRemainingSec)}
+                </span>
+              )}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onOpenQueue}
+            aria-label="打开播放队列"
+            title="播放队列"
+            className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-white/90 hover:text-white hover:bg-white/10 cursor-pointer"
+          >
+            <ListMusic className="w-5 h-5" />
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭全屏播放页"
+            title="关闭"
+            className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center bg-black/25 hover:bg-black/45 text-white/90 hover:text-white cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
       </div>
 
       {/* Mobile Tab Switcher */}
@@ -416,17 +483,28 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = ({
                   <Search className="w-3.5 h-3.5" />
                   <span>{matcherOpen ? '返回歌词' : '匹配歌词'}</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={handleClosePanelOrStage}
+                  aria-label="关闭歌词视图"
+                  title="关闭歌词"
+                  className="min-w-[32px] min-h-[32px] rounded-full bg-black/40 hover:bg-black/70 text-white flex items-center justify-center cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
             )}
           </div>
 
           {mobileTab === 'eq' ? (
-            <div className="my-auto">
+            <div className="my-auto overflow-y-auto pr-0.5">
               <EqualizerPanel
                 gains={eqGains}
                 activePresetId={eqPresetId}
                 onSelectPreset={onSelectEqPreset}
                 onChangeBand={onChangeEqBand}
+                onClose={handleClosePanelOrStage}
+                closeLabel="关闭均衡器"
               />
             </div>
           ) : matcherOpen ? (

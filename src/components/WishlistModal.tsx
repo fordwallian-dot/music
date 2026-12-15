@@ -45,7 +45,10 @@ export const WishlistModal: React.FC<WishlistModalProps> = ({
   const [searching, setSearching] = useState(false);
   const [candidates, setCandidates] = useState<WishlistCandidate[]>([]);
   const [searchError, setSearchError] = useState<string | null>(null);
+  const [searchMessage, setSearchMessage] = useState<string | null>(null);
+  const [searchElapsed, setSearchElapsed] = useState<number | null>(null);
   const [hasSearched, setHasSearched] = useState(false);
+  const [fetchingKeyword, setFetchingKeyword] = useState<string | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>({
@@ -96,6 +99,15 @@ export const WishlistModal: React.FC<WishlistModalProps> = ({
     void fetchWishlist();
     void fetchSyncStatus();
   }, [open, fetchWishlist, fetchSyncStatus]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
 
   useEffect(() => {
     if (!open || !syncStatus.running) return;
@@ -152,18 +164,26 @@ export const WishlistModal: React.FC<WishlistModalProps> = ({
   const handleSearch = async () => {
     const q = keyword.trim();
     if (!q || searching) return;
+    const startedAt = performance.now();
     setSearching(true);
     setSearchError(null);
+    setSearchMessage(null);
+    setSearchElapsed(null);
     setHasSearched(true);
     setCandidates([]);
     try {
       const res = await fetch(`/api/wishlist/search?q=${encodeURIComponent(q)}`);
       const data = await res.json();
+      const elapsed = Math.round((performance.now() - startedAt) / 100) / 10;
+      setSearchElapsed(elapsed);
       if (!res.ok) {
         setSearchError(data.error || '搜索失败');
         return;
       }
       setCandidates(Array.isArray(data.candidates) ? data.candidates : []);
+      if (typeof data.message === 'string' && data.message) {
+        setSearchMessage(data.message);
+      }
     } catch (err) {
       setSearchError(err instanceof Error ? err.message : '搜索请求失败');
     } finally {
@@ -171,8 +191,37 @@ export const WishlistModal: React.FC<WishlistModalProps> = ({
     }
   };
 
+  const handleFetchOne = async (targetKeyword: string) => {
+    const q = targetKeyword.trim();
+    if (!q || fetchingKeyword || syncStatus.running) return;
+    setFetchingKeyword(q);
+    try {
+      const res = await fetch('/api/wishlist/fetch-one', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({keyword: q}),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        const msg = data.message || data.error || '抓取失败';
+        setSearchError(msg);
+        onToast?.(msg);
+        return;
+      }
+      setSearchError(null);
+      await onSyncComplete();
+      onToast?.(data.message || `「${q}」抓取完成`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '单曲抓取请求失败';
+      setSearchError(msg);
+      onToast?.(msg);
+    } finally {
+      setFetchingKeyword(null);
+    }
+  };
+
   const handleSync = async (all = false) => {
-    if (syncStatus.running) return;
+    if (syncStatus.running || fetchingKeyword) return;
     try {
       const res = await fetch('/api/wishlist/sync', {
         method: 'POST',
@@ -194,7 +243,11 @@ export const WishlistModal: React.FC<WishlistModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-4"
+      style={{
+        paddingTop: 'max(0.75rem, env(safe-area-inset-top, 0px))',
+        paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom, 0px))',
+      }}
       onClick={onClose}
     >
       <div
@@ -202,31 +255,32 @@ export const WishlistModal: React.FC<WishlistModalProps> = ({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-white/10">
+        <div className="flex items-center justify-between px-4 sm:px-6 py-4 border-b border-white/10">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-9 h-9 rounded-lg bg-[#1ED760]/15 text-[#1ED760] flex items-center justify-center shrink-0">
               <ListMusic className="w-5 h-5" />
             </div>
             <div className="min-w-0">
-              <h3 className="text-lg font-bold text-white truncate">心愿单抓歌与同步</h3>
+              <h3 className="text-base sm:text-lg font-bold text-white truncate">心愿单抓歌与同步</h3>
               <p className="text-xs text-[#B3B3B3] truncate font-mono-num">{wishlistPath}</p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-2 rounded-full text-[#B3B3B3] hover:text-white hover:bg-white/10 cursor-pointer"
+            aria-label="关闭心愿单"
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full text-[#B3B3B3] hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-5">
+        <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
           {/* Search & Add */}
           <div className="space-y-2.5">
             <label className="block text-xs font-bold uppercase tracking-wider text-[#B3B3B3]">
-              添加或搜索歌源（格式：歌名 歌手）
+              搜歌源或加入心愿单（支持「歌名 歌手」或「歌手 歌名」，回车直接搜索）
             </label>
             <div className="flex flex-col sm:flex-row gap-2">
               <input
@@ -236,10 +290,10 @@ export const WishlistModal: React.FC<WishlistModalProps> = ({
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
                     e.preventDefault();
-                    void handleAdd();
+                    void handleSearch();
                   }
                 }}
-                placeholder="例如：稻香 周杰伦"
+                placeholder="例如：稻香 周杰伦 或 张宇"
                 className="flex-1 min-h-[42px] rounded-lg bg-[#181818] border border-white/15 px-3.5 text-sm text-white placeholder-[#727272] focus:outline-none focus:border-[#1ED760]"
               />
               <div className="flex gap-2 shrink-0">
@@ -247,16 +301,16 @@ export const WishlistModal: React.FC<WishlistModalProps> = ({
                   type="button"
                   onClick={() => void handleSearch()}
                   disabled={!keyword.trim() || searching}
-                  className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/25 hover:border-white px-4 text-xs font-bold text-white cursor-pointer disabled:opacity-40"
+                  className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/25 hover:border-white px-4 text-xs font-bold text-white cursor-pointer disabled:opacity-40 whitespace-nowrap"
                 >
                   {searching ? <Loader2 className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />}
-                  <span>搜索候选</span>
+                  <span>{searching ? '搜索中' : '搜索候选'}</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => void handleAdd()}
                   disabled={!keyword.trim() || submitting}
-                  className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#1ED760] hover:bg-[#1fdf64] px-4 text-xs font-bold text-black cursor-pointer disabled:opacity-40"
+                  className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#1ED760] hover:bg-[#1fdf64] px-4 text-xs font-bold text-black cursor-pointer disabled:opacity-40 whitespace-nowrap"
                 >
                   <Plus className="w-4 h-4" />
                   <span>加入清单</span>
@@ -268,37 +322,92 @@ export const WishlistModal: React.FC<WishlistModalProps> = ({
           {/* Search Candidates */}
           {(searching || hasSearched) && (
             <div className="rounded-lg bg-[#181818] p-4 space-y-2.5">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-white">候选源预览</span>
-                {searching && <span className="text-xs text-[#B3B3B3]">正在检索音源（约需几秒）...</span>}
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-bold text-white">候选源预览</span>
+                  {!searching && searchElapsed !== null && (
+                    <span className="text-[11px] font-mono-num text-[#7C7C7C]">
+                      耗时 {searchElapsed}s
+                    </span>
+                  )}
+                </div>
+                {searching ? (
+                  <span className="text-xs text-[#B3B3B3]">正在并发检索音源...</span>
+                ) : (
+                  candidates.length > 0 &&
+                  keyword.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => void handleFetchOne(keyword.trim())}
+                      disabled={Boolean(fetchingKeyword) || syncStatus.running}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-[#1ED760] hover:bg-[#1fdf64] text-black px-3 py-1 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      {fetchingKeyword === keyword.trim() ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Download className="w-3 h-3" />
+                      )}
+                      <span>{fetchingKeyword === keyword.trim() ? '抓取中...' : '立即抓这一首'}</span>
+                    </button>
+                  )
+                )}
               </div>
-              {searchError && <p className="text-xs text-red-400">{searchError}</p>}
+              {searchError && (
+                <div className="flex items-center justify-between gap-2 rounded-md bg-red-500/10 border border-red-500/25 px-3 py-2 text-xs text-red-300">
+                  <span>{searchError}</span>
+                  <button
+                    type="button"
+                    onClick={() => void handleSearch()}
+                    className="shrink-0 underline text-red-200 hover:text-white cursor-pointer"
+                  >
+                    重试
+                  </button>
+                </div>
+              )}
               {!searching && !searchError && candidates.length === 0 && (
-                <p className="text-xs text-[#B3B3B3]">未搜索到匹配候选，可尝试调整「歌名 歌手」关键词。</p>
+                <p className="text-xs text-[#B3B3B3]">
+                  {searchMessage || '未搜索到匹配候选，可尝试调整「歌名 歌手」关键词。'}
+                </p>
               )}
               {candidates.length > 0 && (
-                <div className="space-y-1.5 max-h-44 overflow-y-auto pr-1">
-                  {candidates.map((c) => (
-                    <div
-                      key={`${c.index}-${c.source}`}
-                      className="flex items-center justify-between gap-3 rounded-md bg-white/5 px-3 py-2 text-xs"
-                    >
-                      <div className="min-w-0">
-                        <p className="text-white font-medium truncate">{c.title}</p>
-                        <p className="text-[#B3B3B3] truncate">
-                          {c.source} · {c.format.toUpperCase()} · {c.size}
-                          {c.duration && c.duration !== '-' ? ` · ${c.duration}` : ''}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => void handleAdd(keyword.trim())}
-                        className="shrink-0 rounded-full bg-white/10 hover:bg-[#1ED760] hover:text-black px-3 py-1 text-[11px] font-bold text-white cursor-pointer transition-colors"
+                <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                  {candidates.map((c) => {
+                    const rowKw = c.title.includes(' - ')
+                      ? `${c.title.split(' - ').slice(1).join(' - ').trim()} ${c.title.split(' - ')[0].trim()}`
+                      : keyword.trim();
+                    const isFetchingThis = fetchingKeyword === rowKw;
+                    return (
+                      <div
+                        key={`${c.index}-${c.source}`}
+                        className="flex items-center justify-between gap-2 rounded-md bg-white/5 px-3 py-2 text-xs"
                       >
-                        + 清单
-                      </button>
-                    </div>
-                  ))}
+                        <div className="min-w-0 flex-1">
+                          <p className="text-white font-medium truncate">{c.title}</p>
+                          <p className="text-[#B3B3B3] truncate">
+                            {c.source} · {c.format.toUpperCase()} · {c.size}
+                            {c.duration && c.duration !== '-' ? ` · ${c.duration}` : ''}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => void handleFetchOne(rowKw)}
+                            disabled={Boolean(fetchingKeyword) || syncStatus.running}
+                            className="rounded-full bg-[#1ED760]/15 hover:bg-[#1ED760] text-[#1ED760] hover:text-black px-2.5 py-1 text-[11px] font-bold cursor-pointer transition-colors disabled:opacity-40 whitespace-nowrap"
+                          >
+                            {isFetchingThis ? '抓取中...' : '抓取'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleAdd(rowKw)}
+                            className="rounded-full bg-white/10 hover:bg-white hover:text-black px-2.5 py-1 text-[11px] font-bold text-white cursor-pointer transition-colors whitespace-nowrap"
+                          >
+                            + 清单
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -327,22 +436,37 @@ export const WishlistModal: React.FC<WishlistModalProps> = ({
               </div>
             ) : (
               <div className="rounded-lg bg-[#181818] divide-y divide-white/5 max-h-52 overflow-y-auto">
-                {items.map((item) => (
-                  <div
-                    key={`${item.line}-${item.keyword}`}
-                    className="flex items-center justify-between gap-3 px-3.5 py-2.5 hover:bg-white/5"
-                  >
-                    <span className="text-sm text-white truncate">{item.keyword}</span>
-                    <button
-                      type="button"
-                      onClick={() => void handleRemove(item.keyword)}
-                      title="从心愿单移除"
-                      className="p-1.5 rounded-md text-[#B3B3B3] hover:text-red-400 hover:bg-white/10 cursor-pointer shrink-0"
+                {items.map((item) => {
+                  const isFetchingItem = fetchingKeyword === item.keyword;
+                  return (
+                    <div
+                      key={`${item.line}-${item.keyword}`}
+                      className="flex items-center justify-between gap-2 px-3.5 py-2.5 hover:bg-white/5"
                     >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                ))}
+                      <span className="text-sm text-white truncate flex-1 min-w-0">{item.keyword}</span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => void handleFetchOne(item.keyword)}
+                          disabled={Boolean(fetchingKeyword) || syncStatus.running}
+                          title="立即抓取此曲目"
+                          className="px-2.5 py-1 rounded-full bg-white/10 hover:bg-[#1ED760] hover:text-black text-[11px] font-semibold text-white cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                        >
+                          {isFetchingItem ? '抓取中...' : '单曲抓取'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleRemove(item.keyword)}
+                          title="从心愿单移除"
+                          aria-label={`移除 ${item.keyword}`}
+                          className="p-1.5 rounded-md text-[#B3B3B3] hover:text-red-400 hover:bg-white/10 cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -383,9 +507,9 @@ export const WishlistModal: React.FC<WishlistModalProps> = ({
             <button
               type="button"
               onClick={() => void handleSync(true)}
-              disabled={syncStatus.running}
+              disabled={syncStatus.running || Boolean(fetchingKeyword)}
               title="忽略已下载记录，逐首重新抓取并覆盖"
-              className="min-h-[40px] inline-flex items-center gap-2 px-4 rounded-full border border-white/25 hover:border-white text-xs font-bold text-white cursor-pointer disabled:opacity-40"
+              className="min-h-[40px] inline-flex items-center gap-2 px-4 rounded-full border border-white/25 hover:border-white text-xs font-bold text-white cursor-pointer disabled:opacity-40 whitespace-nowrap"
             >
               <RefreshCw className="w-4 h-4" />
               <span>全部重抓</span>
@@ -393,8 +517,8 @@ export const WishlistModal: React.FC<WishlistModalProps> = ({
             <button
               type="button"
               onClick={() => void handleSync(false)}
-              disabled={syncStatus.running}
-              className="min-h-[40px] inline-flex items-center gap-2 px-5 rounded-full bg-[#1ED760] hover:bg-[#1fdf64] text-xs font-bold text-black cursor-pointer disabled:opacity-60"
+              disabled={syncStatus.running || Boolean(fetchingKeyword)}
+              className="min-h-[40px] inline-flex items-center gap-2 px-5 rounded-full bg-[#1ED760] hover:bg-[#1fdf64] text-xs font-bold text-black cursor-pointer disabled:opacity-60 whitespace-nowrap"
             >
               {syncStatus.running ? (
                 <Loader2 className="w-4 h-4 animate-spin" />

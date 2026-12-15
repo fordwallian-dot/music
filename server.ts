@@ -32,6 +32,7 @@ import {
 } from './server/storage.ts';
 import {
   addWishlistItem,
+  fetchSingleWishlistTrack,
   getWishlistSyncStatus,
   readWishlist,
   removeWishlistItem,
@@ -338,6 +339,21 @@ async function startServer() {
       res.json(result);
     } catch (err) {
       res.status(400).json({error: err instanceof Error ? err.message : '搜索候选失败'});
+    }
+  });
+
+  app.post('/api/wishlist/fetch-one', async (req, res) => {
+    try {
+      const keyword = typeof req.body?.keyword === 'string' ? req.body.keyword : '';
+      const force = req.body?.force === true;
+      const result = await fetchSingleWishlistTrack(keyword, force);
+      if (!result.ok) {
+        res.status(422).json(result);
+        return;
+      }
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ok: false, error: err instanceof Error ? err.message : '单曲抓取失败'});
     }
   });
 

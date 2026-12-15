@@ -1,5 +1,17 @@
-import React from 'react';
-import {CheckCircle2, Download, Heart, ListPlus, Loader2, Pause, Play, Trash2} from 'lucide-react';
+import React, {useEffect, useRef, useState} from 'react';
+import {
+  CheckCircle2,
+  Download,
+  Heart,
+  ListEnd,
+  ListPlus,
+  ListStart,
+  Loader2,
+  MoreHorizontal,
+  Pause,
+  Play,
+  Trash2,
+} from 'lucide-react';
 import type {Track} from '../types/music';
 import {CoverArt} from './CoverArt';
 
@@ -15,6 +27,8 @@ interface TrackRowProps {
   onToggleLike: (track: Track) => void;
   onDownloadOffline: (track: Track) => void;
   onAddToPlaylist: (track: Track) => void;
+  onPlayNext?: (track: Track) => void;
+  onAddToQueue?: (track: Track) => void;
   onRemoveFromView?: (track: Track) => void;
   removeLabel?: string;
   resolvedCategory?: string;
@@ -53,6 +67,8 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   onToggleLike,
   onDownloadOffline,
   onAddToPlaylist,
+  onPlayNext,
+  onAddToQueue,
   onRemoveFromView,
   removeLabel = '移除',
   resolvedCategory,
@@ -60,6 +76,19 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   onChangeCategory,
 }) => {
   const isDownloading = typeof downloadProgress === 'number' && downloadProgress >= 0 && downloadProgress < 100;
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [menuOpen]);
 
   return (
     <div
@@ -164,11 +193,24 @@ export const TrackRow: React.FC<TrackRowProps> = ({
             ))}
           </select>
         )}
+
+        {onPlayNext && (
+          <button
+            type="button"
+            onClick={() => onPlayNext(track)}
+            aria-label="下一首播放"
+            title="下一首播放"
+            className="hidden sm:flex min-w-[38px] min-h-[44px] items-center justify-center text-[#B3B3B3] hover:text-[#1ED760] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-colors cursor-pointer"
+          >
+            <ListStart className="w-4 h-4" />
+          </button>
+        )}
+
         <button
           type="button"
           onClick={() => onToggleLike(track)}
           aria-label={isLiked ? '取消喜欢' : '添加到我喜欢的音乐'}
-          className={`min-w-[44px] min-h-[44px] flex items-center justify-center transition-colors cursor-pointer ${
+          className={`min-w-[40px] sm:min-w-[44px] min-h-[44px] flex items-center justify-center transition-colors cursor-pointer ${
             isLiked
               ? 'text-[#1ED760] opacity-100'
               : 'text-[#B3B3B3] hover:text-white sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100'
@@ -183,7 +225,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
             onClick={() => onDownloadOffline(track)}
             disabled={isDownloading || isOfflineCached}
             aria-label={isOfflineCached ? '已离线缓存' : '离线下载'}
-            className={`min-w-[44px] min-h-[44px] flex items-center justify-center transition-colors cursor-pointer ${
+            className={`hidden sm:flex min-w-[44px] min-h-[44px] items-center justify-center transition-colors cursor-pointer ${
               isOfflineCached || isDownloading
                 ? 'opacity-100'
                 : 'text-[#B3B3B3] hover:text-white sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100'
@@ -206,10 +248,85 @@ export const TrackRow: React.FC<TrackRowProps> = ({
           type="button"
           onClick={() => onAddToPlaylist(track)}
           aria-label="添加到歌单"
-          className="min-w-[44px] min-h-[44px] flex items-center justify-center text-[#B3B3B3] hover:text-white sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 transition-colors cursor-pointer"
+          className="hidden sm:flex min-w-[44px] min-h-[44px] items-center justify-center text-[#B3B3B3] hover:text-white sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 transition-colors cursor-pointer"
         >
           <ListPlus className="w-4 h-4" />
         </button>
+
+        {(onPlayNext || onAddToQueue || track.source !== 'local') && (
+          <div ref={menuRef} className="relative">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setMenuOpen((v) => !v);
+              }}
+              aria-label="更多曲目操作"
+              title="队列与更多操作"
+              className="min-w-[40px] min-h-[44px] flex items-center justify-center text-[#B3B3B3] hover:text-white sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 transition-colors cursor-pointer"
+            >
+              <MoreHorizontal className="w-4 h-4" />
+            </button>
+
+            {menuOpen && (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="absolute right-0 top-10 z-30 w-44 rounded-xl bg-[#282828] border border-white/10 shadow-2xl py-1.5 text-xs"
+              >
+                {onPlayNext && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onPlayNext(track);
+                    }}
+                    className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left text-white hover:bg-white/10 cursor-pointer"
+                  >
+                    <ListStart className="w-4 h-4 text-[#1ED760]" />
+                    <span>下一首播放</span>
+                  </button>
+                )}
+                {onAddToQueue && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onAddToQueue(track);
+                    }}
+                    className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left text-white hover:bg-white/10 cursor-pointer"
+                  >
+                    <ListEnd className="w-4 h-4 text-[#B3B3B3]" />
+                    <span>加入播放队列</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onAddToPlaylist(track);
+                  }}
+                  className="sm:hidden w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left text-white hover:bg-white/10 cursor-pointer"
+                >
+                  <ListPlus className="w-4 h-4 text-[#B3B3B3]" />
+                  <span>添加到歌单</span>
+                </button>
+                {track.source !== 'local' && !isOfflineCached && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onDownloadOffline(track);
+                    }}
+                    className="sm:hidden w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left text-white hover:bg-white/10 cursor-pointer"
+                  >
+                    <Download className="w-4 h-4 text-[#B3B3B3]" />
+                    <span>离线缓存</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         {onRemoveFromView && (
           <button
