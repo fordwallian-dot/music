@@ -25,7 +25,8 @@ export const CoverArt: React.FC<CoverArtProps> = ({src, alt, className = '', siz
   if (!src || failed) {
     return (
       <div
-        className={`relative flex items-center justify-center overflow-hidden bg-[#282828] text-[#B3B3B3] select-none ${className}`}
+        className={`relative flex items-center justify-center overflow-hidden select-none ${className}`}
+        style={{background: 'var(--vp-surface-3)', color: 'var(--vp-text-3)'}}
         aria-label={alt}
       >
         <Music2 className={`${iconSizes[size]} relative z-10 opacity-80`} strokeWidth={1.75} />
@@ -39,7 +40,8 @@ export const CoverArt: React.FC<CoverArtProps> = ({src, alt, className = '', siz
       alt={alt}
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
-      className={`object-cover bg-[#282828] ${className}`}
+      className={`object-cover ${className}`}
+      style={{background: 'var(--vp-surface-3)'}}
       loading="lazy"
     />
   );

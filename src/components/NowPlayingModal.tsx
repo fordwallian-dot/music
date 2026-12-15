@@ -98,7 +98,7 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = ({
   onBindCustomLyrics,
 }) => {
   const [mobileTab, setMobileTab] = useState<'cover' | 'lyrics' | 'eq'>(initialTab);
-  const [artStyle, setArtStyle] = useState<'cover' | 'vinyl'>('cover');
+  const [artStyle, setArtStyle] = useState<'cover' | 'vinyl'>('vinyl');
   const [lyricOffsetMs, setLyricOffsetMs] = useState(0);
   const [userScrolling, setUserScrolling] = useState(false);
   const [matcherOpen, setMatcherOpen] = useState(false);
@@ -149,10 +149,14 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = ({
     }
   }, [track?.id]);
 
-  // Real-time Web Audio frequency spectrum visualizer
+  // 实时频谱可视化（跟随主题主色）
   useEffect(() => {
     if (!open) return;
     let rafId = 0;
+    const primary =
+      typeof window !== 'undefined'
+        ? getComputedStyle(document.documentElement).getPropertyValue('--vp-primary').trim() || '#7c3aed'
+        : '#7c3aed';
 
     const render = () => {
       const canvas = canvasRef.current;
@@ -175,8 +179,8 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = ({
             const x = i * (barWidth + gap);
             const y = height - barH;
 
-            ctx.fillStyle = '#1ED760';
-            ctx.globalAlpha = isPlaying ? 0.35 + norm * 0.65 : 0.2;
+            ctx.fillStyle = primary;
+            ctx.globalAlpha = isPlaying ? 0.3 + norm * 0.65 : 0.18;
             ctx.beginPath();
             ctx.roundRect(x, y, barWidth, barH, 2);
             ctx.fill();
@@ -262,31 +266,30 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col bg-[#121212] overflow-hidden"
+      className="fixed inset-0 z-50 flex flex-col overflow-hidden vp-sheet-enter"
       style={{
         paddingTop: 'env(safe-area-inset-top, 0px)',
         paddingBottom: 'env(safe-area-inset-bottom, 0px)',
+        color: 'var(--vp-text)',
         background:
-          'linear-gradient(180deg, rgba(var(--accent-rgb), 0.48) 0%, rgba(18, 18, 18, 0.96) 58%, #000000 100%)',
+          'linear-gradient(180deg, color-mix(in srgb, var(--accent-dynamic) 32%, var(--vp-bg)) 0%, var(--vp-bg) 50%, var(--vp-surface) 100%)',
       }}
     >
-      {/* Spotify Mobile & Desktop Header */}
+      {/* 顶部栏 */}
       <div className="relative z-10 flex items-center justify-between px-3 sm:px-8 h-14 shrink-0 gap-2">
         <button
           type="button"
           onClick={onClose}
           aria-label="收起播放器"
           title="收起播放器"
-          className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-white/90 hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
+          className="vp-icon-btn"
         >
           <ChevronDown className="w-7 h-7" />
         </button>
 
         <div className="text-center min-w-0 flex-1 px-2">
-          <p className="text-[11px] font-semibold text-white/75 truncate">
-            正在播放来自「{track.album}」
-          </p>
-          <p className="text-[11px] font-mono-num text-white/55 truncate">{formatAudioSpec(track)}</p>
+          <p className="text-[11px] font-semibold vp-t2 truncate">正在播放来自「{track.album}」</p>
+          <p className="text-[11px] font-mono-num vp-t3 truncate">{formatAudioSpec(track)}</p>
         </div>
 
         <div className="flex items-center gap-0.5 shrink-0">
@@ -296,8 +299,8 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = ({
               onClick={onOpenSleepTimer}
               aria-label="定时关闭"
               title="定时关闭"
-              className={`min-w-[44px] min-h-[44px] px-2 rounded-full flex items-center justify-center gap-1 hover:bg-white/10 cursor-pointer ${
-                sleepTimerMode !== 'off' ? 'text-[#1ED760]' : 'text-white/90 hover:text-white'
+              className={`min-w-[44px] min-h-[44px] px-2 rounded-full flex items-center justify-center gap-1 hover:bg-[var(--vp-soft)] cursor-pointer ${
+                sleepTimerMode !== 'off' ? 'vp-pt' : 'vp-t2'
               }`}
             >
               <Moon className="w-4 h-4 shrink-0" />
@@ -315,7 +318,7 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = ({
             onClick={onOpenQueue}
             aria-label="打开播放队列"
             title="播放队列"
-            className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center text-white/90 hover:text-white hover:bg-white/10 cursor-pointer"
+            className="vp-icon-btn"
           >
             <ListMusic className="w-5 h-5" />
           </button>
@@ -324,14 +327,14 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = ({
             onClick={onClose}
             aria-label="关闭全屏播放页"
             title="关闭"
-            className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center bg-black/25 hover:bg-black/45 text-white/90 hover:text-white cursor-pointer"
+            className="vp-icon-btn"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
       </div>
 
-      {/* Mobile Tab Switcher */}
+      {/* 移动端 Tab 切换 */}
       <div className="relative z-10 flex lg:hidden items-center justify-center gap-2 px-4 pt-1 pb-2 shrink-0">
         {(
           [
@@ -346,9 +349,7 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = ({
               key={tab.id}
               type="button"
               onClick={() => setMobileTab(tab.id)}
-              className={`min-h-[36px] px-4 py-1.5 rounded-full text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                active ? 'bg-white text-black' : 'bg-black/30 text-white/80 hover:text-white'
-              }`}
+              className={`vp-chip ${active ? 'vp-chip-active' : ''}`}
             >
               {tab.label}
             </button>
@@ -356,86 +357,80 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = ({
         })}
       </div>
 
-      {/* Main Content Stage */}
+      {/* 主内容区 */}
       <div className="relative z-10 flex-1 min-h-0 max-w-6xl w-full mx-auto px-5 sm:px-10 py-3 grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
-        {/* Left: Spotify Square Cover (or optional Vinyl toggle) + Track Metadata */}
+        {/* 左：黑胶唱盘 / 封面 + 歌曲信息 */}
         <div
-          className={`lg:col-span-5 flex-col items-center lg:items-start justify-center gap-5 ${
+          className={`lg:col-span-5 flex-col items-center justify-center gap-5 ${
             mobileTab === 'cover' ? 'flex' : 'hidden lg:flex'
           }`}
         >
-          <div className="relative w-64 h-64 sm:w-80 sm:h-80 lg:w-full lg:max-w-[360px] aspect-square flex items-center justify-center">
-            {artStyle === 'cover' ? (
-              <div className="w-full h-full rounded-xl overflow-hidden shadow-[0_24px_60px_rgba(0,0,0,0.65)]">
-                <CoverArt src={track.artwork} alt={track.title} className="w-full h-full" size="xl" />
-              </div>
-            ) : (
+          <div className="relative w-[min(68vw,300px)] sm:w-80 lg:w-full lg:max-w-[340px] aspect-square flex items-center justify-center">
+            {artStyle === 'vinyl' ? (
               <div
-                className={`relative w-60 h-60 sm:w-72 sm:h-72 rounded-full flex items-center justify-center shadow-2xl border border-white/15 animate-vinyl-spin ${
+                className={`relative w-full h-full rounded-full flex items-center justify-center shadow-2xl border border-[var(--vp-border)] animate-vinyl-spin ${
                   !isPlaying ? 'vinyl-paused' : ''
                 }`}
                 style={{
                   background:
-                    'repeating-radial-gradient(circle at center, #141419 0px, #141419 3px, #1B1B22 4px, #121217 6px)',
+                    'repeating-radial-gradient(circle at center, #17131f 0px, #17131f 3px, #262036 4px, #120f1c 6px)',
                 }}
               >
-                <div className="relative w-32 h-32 sm:w-40 sm:h-40 rounded-full overflow-hidden border-4 border-black shadow-lg">
+                <div className="relative w-[58%] h-[58%] rounded-full overflow-hidden border-[6px] border-black/50 shadow-lg">
                   <CoverArt src={track.artwork} alt={track.title} className="w-full h-full" size="xl" />
                   <div className="absolute inset-0 m-auto w-4 h-4 rounded-full bg-black border border-white/25" />
                 </div>
+              </div>
+            ) : (
+              <div className="w-full h-full rounded-[24px] overflow-hidden shadow-2xl border border-[var(--vp-border)]">
+                <CoverArt src={track.artwork} alt={track.title} className="w-full h-full" size="xl" />
               </div>
             )}
 
             <button
               type="button"
-              onClick={() => setArtStyle((s) => (s === 'cover' ? 'vinyl' : 'cover'))}
-              title={artStyle === 'cover' ? '切换黑胶唱盘' : '切换专辑封面'}
-              className="absolute bottom-3 right-3 min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/70 hover:bg-black/90 text-xs font-semibold text-white backdrop-blur-md cursor-pointer"
+              onClick={() => setArtStyle((s) => (s === 'vinyl' ? 'cover' : 'vinyl'))}
+              title={artStyle === 'vinyl' ? '切换专辑封面' : '切换黑胶唱盘'}
+              className="absolute bottom-2 right-2 vp-chip vp-glass"
             >
-              <Disc3 className="w-3.5 h-3.5 text-[#1ED760]" />
-              <span>{artStyle === 'cover' ? '黑胶模式' : '封面模式'}</span>
+              <Disc3 className="w-3.5 h-3.5 vp-pt" />
+              <span>{artStyle === 'vinyl' ? '封面模式' : '黑胶模式'}</span>
             </button>
           </div>
 
-          <div className="w-full max-w-[360px] space-y-2.5">
-            <div className="flex items-center justify-between gap-3">
+          <div className="w-full max-w-[360px] space-y-2">
+            <div className="flex items-center justify-center gap-3 text-center">
               <div className="min-w-0">
-                <h2 className="text-xl sm:text-2xl font-extrabold text-white truncate">{track.title}</h2>
-                <p className="mt-0.5 text-sm text-[#B3B3B3] truncate">{track.artist}</p>
+                <h2 className="text-xl sm:text-2xl font-semibold vp-t1 truncate">{track.title}</h2>
+                <p className="mt-0.5 text-sm vp-t2 truncate">{track.artist}</p>
               </div>
-              <div className="flex items-center shrink-0">
-                <button
-                  type="button"
-                  onClick={() => onToggleLike(track)}
-                  aria-label="喜欢"
-                  className="min-w-[44px] min-h-[44px] flex items-center justify-center text-white/80 hover:text-white cursor-pointer"
-                >
-                  <Heart
-                    className={`w-6 h-6 ${isLiked ? 'text-[#1ED760] fill-[#1ED760]' : ''}`}
-                  />
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => onToggleLike(track)}
+                aria-label="喜欢"
+                className={`vp-icon-btn shrink-0 ${isLiked ? 'vp-pt' : ''}`}
+              >
+                <Heart className={`w-[22px] h-[22px] ${isLiked ? 'fill-current' : ''}`} />
+              </button>
             </div>
 
-            <canvas ref={canvasRef} width={320} height={32} className="w-full h-8 opacity-85" />
+            <canvas ref={canvasRef} width={320} height={32} className="w-full h-8 opacity-80" />
           </div>
         </div>
 
-        {/* Right: Spotify Bold Lyrics Canvas or EQ */}
+        {/* 右：歌词 / 均衡器 */}
         <div
           className={`lg:col-span-7 h-full min-h-[280px] max-h-[54vh] lg:max-h-[64vh] flex-col ${
             mobileTab === 'lyrics' || mobileTab === 'eq' ? 'flex' : 'hidden lg:flex'
           }`}
         >
-          {/* Switcher & Lyrics Toolbar */}
+          {/* 顶部工具栏 */}
           <div className="flex items-center justify-between gap-2 mb-3 shrink-0">
             <div className="hidden lg:flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => setMobileTab('lyrics')}
-                className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs font-bold transition-colors cursor-pointer ${
-                  mobileTab !== 'eq' ? 'bg-white text-black' : 'bg-black/30 text-white/80 hover:text-white'
-                }`}
+                className={`vp-chip ${mobileTab !== 'eq' ? 'vp-chip-active' : ''}`}
               >
                 <Mic2 className="w-3.5 h-3.5" />
                 <span>歌词</span>
@@ -443,9 +438,7 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = ({
               <button
                 type="button"
                 onClick={() => setMobileTab('eq')}
-                className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-xs font-bold transition-colors cursor-pointer ${
-                  mobileTab === 'eq' ? 'bg-white text-black' : 'bg-black/30 text-white/80 hover:text-white'
-                }`}
+                className={`vp-chip ${mobileTab === 'eq' ? 'vp-chip-active' : ''}`}
               >
                 <Sliders className="w-3.5 h-3.5" />
                 <span>均衡器</span>
@@ -453,23 +446,23 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = ({
             </div>
 
             {mobileTab !== 'eq' && (
-              <div className="flex items-center gap-1.5 ml-auto text-xs text-white/80">
+              <div className="flex items-center gap-1.5 ml-auto text-xs">
                 {lyrics && lyrics.lines.length > 0 && (
                   <>
                     <button
                       type="button"
                       onClick={() => setLyricOffsetMs((v) => v - 500)}
-                      className="px-2.5 py-1 rounded-full bg-black/35 hover:bg-black/55 font-mono-num cursor-pointer"
+                      className="vp-chip min-h-[30px] px-2.5 font-mono-num"
                     >
                       -0.5s
                     </button>
-                    <span className="font-mono-num w-12 text-center">
+                    <span className="font-mono-num w-12 text-center vp-t2">
                       {lyricOffsetMs === 0 ? '同步' : `${lyricOffsetMs > 0 ? '+' : ''}${(lyricOffsetMs / 1000).toFixed(1)}s`}
                     </span>
                     <button
                       type="button"
                       onClick={() => setLyricOffsetMs((v) => v + 500)}
-                      className="px-2.5 py-1 rounded-full bg-black/35 hover:bg-black/55 font-mono-num cursor-pointer"
+                      className="vp-chip min-h-[30px] px-2.5 font-mono-num"
                     >
                       +0.5s
                     </button>
@@ -478,7 +471,7 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = ({
                 <button
                   type="button"
                   onClick={() => (matcherOpen ? setMatcherOpen(false) : openMatcherAndSearch())}
-                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-black/40 hover:bg-black/65 text-white font-semibold whitespace-nowrap cursor-pointer"
+                  className="vp-chip min-h-[30px] px-3.5"
                 >
                   <Search className="w-3.5 h-3.5" />
                   <span>{matcherOpen ? '返回歌词' : '匹配歌词'}</span>
@@ -488,7 +481,7 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = ({
                   onClick={handleClosePanelOrStage}
                   aria-label="关闭歌词视图"
                   title="关闭歌词"
-                  className="min-w-[32px] min-h-[32px] rounded-full bg-black/40 hover:bg-black/70 text-white flex items-center justify-center cursor-pointer shrink-0"
+                  className="vp-icon-btn w-8 h-8"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -508,24 +501,20 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = ({
               />
             </div>
           ) : matcherOpen ? (
-            <div className="flex-1 min-h-0 flex flex-col rounded-xl bg-[#181818]/95 p-4 space-y-3 shadow-xl">
+            <div className="flex-1 min-h-0 flex flex-col rounded-[20px] p-4 space-y-3 shadow-lg vp-card">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
                     onClick={() => setMatcherTab('search')}
-                    className={`px-3.5 py-1.5 rounded-full text-xs font-bold cursor-pointer ${
-                      matcherTab === 'search' ? 'bg-white text-black' : 'bg-[#282828] text-white/80'
-                    }`}
+                    className={`vp-chip ${matcherTab === 'search' ? 'vp-chip-active' : ''}`}
                   >
                     搜词匹配 (LRCLIB)
                   </button>
                   <button
                     type="button"
                     onClick={() => setMatcherTab('paste')}
-                    className={`px-3.5 py-1.5 rounded-full text-xs font-bold cursor-pointer ${
-                      matcherTab === 'paste' ? 'bg-white text-black' : 'bg-[#282828] text-white/80'
-                    }`}
+                    className={`vp-chip ${matcherTab === 'paste' ? 'vp-chip-active' : ''}`}
                   >
                     导入 .lrc / 粘贴
                   </button>
@@ -534,7 +523,7 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = ({
                   type="button"
                   onClick={() => setMatcherOpen(false)}
                   aria-label="关闭歌词匹配"
-                  className="w-8 h-8 flex items-center justify-center text-[#B3B3B3] hover:text-white cursor-pointer"
+                  className="vp-icon-btn w-8 h-8"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -548,12 +537,12 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = ({
                       value={lyricQuery}
                       onChange={(e) => setLyricQuery(e.target.value)}
                       placeholder="输入歌名或歌手关键词重新匹配..."
-                      className="flex-1 h-10 rounded-full bg-[#2A2A2A] px-4 text-xs text-white placeholder:text-[#9A9A9A] focus:outline-none focus:ring-2 focus:ring-white/60"
+                      className="vp-input flex-1 rounded-full min-h-[42px] text-xs"
                     />
                     <button
                       type="submit"
                       disabled={searchingLyrics}
-                      className="h-10 px-5 rounded-full bg-[#1ED760] text-black text-xs font-bold whitespace-nowrap cursor-pointer"
+                      className="vp-btn vp-btn-primary vp-btn-sm rounded-full shrink-0"
                     >
                       {searchingLyrics ? '搜索中...' : '搜索'}
                     </button>
@@ -561,14 +550,14 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = ({
 
                   <div className="flex-1 overflow-y-auto space-y-1.5 pr-1">
                     {searchingLyrics ? (
-                      <div className="py-10 flex items-center justify-center gap-2 text-xs text-[#B3B3B3]">
-                        <Loader2 className="w-4 h-4 animate-spin text-[#1ED760]" />
+                      <div className="py-10 flex items-center justify-center gap-2 text-xs vp-t2">
+                        <Loader2 className="w-4 h-4 animate-spin vp-pt" />
                         <span>正在搜索候选歌词...</span>
                       </div>
                     ) : candidates.length === 0 ? (
-                      <div className="py-8 text-center text-xs text-[#B3B3B3] space-y-1.5">
+                      <div className="py-8 text-center text-xs vp-t2 space-y-1.5">
                         <p>未搜到匹配歌词，可尝试精简关键词（仅填歌名）</p>
-                        <p>纯音乐或冷门独立单曲也可切换右侧导入本地 .lrc</p>
+                        <p>纯音乐或冷门独立单曲也可切换到右侧导入本地 .lrc</p>
                       </div>
                     ) : (
                       candidates.map((cand) => (
@@ -579,21 +568,18 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = ({
                             await onBindCustomLyrics(track.id, cand.syncedLyrics, cand.plainLyrics);
                             setMatcherOpen(false);
                           }}
-                          className="w-full flex items-center justify-between gap-3 p-3 rounded-lg bg-[#242424] hover:bg-[#303030] text-left transition-colors cursor-pointer"
+                          className="w-full flex items-center justify-between gap-3 p-3 rounded-2xl text-left transition-colors cursor-pointer hover:border-[var(--vp-primary)] border border-[var(--vp-border)]"
+                          style={{background: 'var(--vp-surface-2)'}}
                         >
                           <div className="min-w-0">
-                            <p className="text-xs font-bold text-white truncate">{cand.trackName}</p>
-                            <p className="text-[11px] text-[#B3B3B3] truncate mt-0.5">
+                            <p className="text-xs font-semibold vp-t1 truncate">{cand.trackName}</p>
+                            <p className="text-[11px] vp-t2 truncate mt-0.5">
                               {cand.artistName}
                               {cand.albumName ? ` · ${cand.albumName}` : ''}
                               {cand.duration > 0 ? ` · ${formatDuration(cand.duration)}` : ''}
                             </p>
                           </div>
-                          <span
-                            className={`text-[11px] font-semibold shrink-0 ${
-                              cand.hasSynced ? 'text-[#1ED760]' : 'text-[#B3B3B3]'
-                            }`}
-                          >
+                          <span className={`text-[11px] font-semibold shrink-0 ${cand.hasSynced ? 'vp-pt' : 'vp-t3'}`}>
                             {cand.hasSynced ? '时间轴同步' : '纯文本'}
                           </span>
                         </button>
@@ -603,8 +589,11 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = ({
                 </>
               ) : (
                 <div className="flex-1 flex flex-col gap-3">
-                  <label className="flex items-center justify-center gap-2 h-10 rounded-lg border border-dashed border-white/25 bg-[#242424] hover:border-white/50 text-xs font-semibold text-white cursor-pointer">
-                    <FileText className="w-4 h-4 text-[#1ED760]" />
+                  <label
+                    className="flex items-center justify-center gap-2 h-11 rounded-2xl border border-dashed border-[var(--vp-border)] hover:border-[var(--vp-primary)] text-xs font-semibold vp-t1 cursor-pointer"
+                    style={{background: 'var(--vp-surface-2)'}}
+                  >
+                    <FileText className="w-4 h-4 vp-pt" />
                     <span>选择本地 .lrc / .txt 歌词文件</span>
                     <input
                       type="file"
@@ -623,7 +612,8 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = ({
                     value={customLrcInput}
                     onChange={(e) => setCustomLrcInput(e.target.value)}
                     placeholder="粘贴 LRC 时间轴歌词（例如 [00:12.34]第一句歌词）或纯文本歌词..."
-                    className="flex-1 min-h-[120px] rounded-lg bg-[#242424] p-3 text-xs font-mono-num text-white placeholder:text-[#8E8E8E] focus:outline-none focus:ring-2 focus:ring-white/40 resize-none"
+                    className="flex-1 min-h-[120px] rounded-2xl p-3 text-xs font-mono-num vp-t1 placeholder:text-[var(--vp-text-3)] focus:outline-none focus:border-[var(--vp-primary)] resize-none border border-[var(--vp-border)]"
+                    style={{background: 'var(--vp-surface-2)'}}
                   />
                   <button
                     type="button"
@@ -634,7 +624,7 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = ({
                       await onBindCustomLyrics(track.id, hasLrc ? raw : null, raw);
                       setMatcherOpen(false);
                     }}
-                    className="h-10 rounded-full bg-[#1ED760] text-black text-xs font-bold disabled:opacity-40 cursor-pointer"
+                    className="vp-btn vp-btn-primary"
                   >
                     应用并永久保存此歌词
                   </button>
@@ -646,11 +636,11 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = ({
               ref={lyricsContainerRef}
               onWheel={handleManualScroll}
               onTouchMove={handleManualScroll}
-              className="relative flex-1 overflow-y-auto px-2 py-8 space-y-5 mask-fade"
+              className="relative flex-1 overflow-y-auto px-2 py-8 space-y-4 mask-fade"
             >
               {lyricsLoading ? (
-                <div className="h-full flex flex-col items-center justify-center gap-2 text-sm text-white/80">
-                  <Loader2 className="w-5 h-5 animate-spin text-[#1ED760]" />
+                <div className="h-full flex flex-col items-center justify-center gap-2 text-sm vp-t2">
+                  <Loader2 className="w-5 h-5 animate-spin vp-pt" />
                   <span>正在匹配同步歌词...</span>
                 </div>
               ) : lyrics && lyrics.lines.length > 0 ? (
@@ -666,12 +656,12 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = ({
                         onSeek(line.timeMs / 1000);
                         setUserScrolling(false);
                       }}
-                      className={`block w-full text-left transition-all duration-200 cursor-pointer rounded-lg px-2 py-1 hover:text-white ${
+                      className={`block w-full text-left transition-all duration-200 cursor-pointer rounded-xl px-2 py-1 ${
                         isActive
-                          ? 'text-2xl sm:text-3xl font-extrabold text-white'
+                          ? 'text-2xl sm:text-3xl font-semibold vp-t1'
                           : isPast
-                          ? 'text-lg sm:text-xl font-bold text-white/40'
-                          : 'text-lg sm:text-xl font-bold text-white/65'
+                          ? 'text-lg sm:text-xl font-medium vp-t3'
+                          : 'text-lg sm:text-xl font-medium vp-t2'
                       }`}
                     >
                       {line.text}
@@ -679,17 +669,13 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = ({
                   );
                 })
               ) : lyrics?.plainLyrics ? (
-                <div className="whitespace-pre-line text-base sm:text-lg font-semibold leading-9 text-white/85">
+                <div className="whitespace-pre-line text-base sm:text-lg font-medium leading-9 vp-t1">
                   {lyrics.plainLyrics}
                 </div>
               ) : (
-                <div className="h-full flex flex-col items-center justify-center text-center gap-3 text-sm text-white/75">
+                <div className="h-full flex flex-col items-center justify-center text-center gap-3 text-sm vp-t2">
                   <p>{lyrics?.instrumental ? '纯音乐演奏曲目，请静心聆听' : '看起来我们还没有这首歌的歌词'}</p>
-                  <button
-                    type="button"
-                    onClick={openMatcherAndSearch}
-                    className="min-h-[40px] inline-flex items-center gap-1.5 px-5 rounded-full bg-white text-black text-xs font-bold cursor-pointer"
-                  >
+                  <button type="button" onClick={openMatcherAndSearch} className="vp-btn vp-btn-primary vp-btn-sm">
                     <Search className="w-3.5 h-3.5" />
                     <span>手动匹配 / 导入 .lrc</span>
                   </button>
@@ -700,7 +686,7 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setUserScrolling(false)}
-                  className="sticky bottom-2 float-right px-4 py-1.5 rounded-full bg-white text-black text-xs font-bold shadow-lg cursor-pointer"
+                  className="sticky bottom-2 float-right vp-chip vp-chip-active"
                 >
                   回到当前句
                 </button>
@@ -710,15 +696,15 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = ({
         </div>
       </div>
 
-      {/* Spotify Bottom Transport Controls */}
-      <div className="relative z-10 max-w-4xl w-full mx-auto px-5 sm:px-8 pb-6 pt-2 shrink-0">
-        {/* Progress Bar */}
+      {/* 底部播放控制 */}
+      <div className="relative z-10 max-w-3xl w-full mx-auto px-5 sm:px-8 pb-4 pt-2 shrink-0">
+        {/* 进度条 */}
         <div className="space-y-1.5">
-          <div className="relative flex items-center h-4 group">
-            <div className="w-full h-1 rounded-full bg-white/25 overflow-hidden">
+          <div className="relative flex items-center h-5 group">
+            <div className="w-full h-1.5 rounded-full overflow-hidden" style={{background: 'var(--vp-surface-3)'}}>
               <div
-                className="h-full bg-white group-hover:bg-[#1ED760] transition-colors"
-                style={{width: `${progressPct}%`}}
+                className="h-full rounded-full"
+                style={{width: `${progressPct}%`, background: 'var(--vp-btn-grad)'}}
               />
             </div>
             <input
@@ -732,37 +718,36 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = ({
               className="absolute inset-0 w-full opacity-0 cursor-pointer"
             />
           </div>
-          <div className="flex items-center justify-between text-[11px] font-mono-num text-white/70">
+          <div className="flex items-center justify-between text-[11px] font-mono-num vp-t2">
             <span>{formatDuration(currentTime)}</span>
             <span>{formatDuration(duration)}</span>
           </div>
         </div>
 
-        {/* Main Transport Row */}
-        <div className="mt-2 flex items-center justify-between gap-2">
+        {/* 主控制行 */}
+        <div className="mt-1 flex items-center justify-between gap-2">
           <button
             type="button"
             onClick={onCyclePlayMode}
             aria-label="切换播放模式"
-            className="min-w-[44px] min-h-[44px] flex items-center justify-center text-white/80 hover:text-white cursor-pointer"
+            className="vp-icon-btn"
+            style={playMode !== 'sequence' ? {color: 'var(--vp-primary)'} : undefined}
           >
             {playMode === 'repeat-one' ? (
-              <Repeat1 className="w-5 h-5 text-[#1ED760]" />
+              <Repeat1 className="w-5 h-5" />
             ) : playMode === 'shuffle' ? (
-              <Shuffle className="w-5 h-5 text-[#1ED760]" />
+              <Shuffle className="w-5 h-5" />
             ) : (
-              <Repeat
-                className={`w-5 h-5 ${playMode === 'repeat-all' ? 'text-[#1ED760]' : ''}`}
-              />
+              <Repeat className={`w-5 h-5 ${playMode === 'repeat-all' ? 'vp-pt' : ''}`} />
             )}
           </button>
 
-          <div className="flex items-center gap-5 sm:gap-8">
+          <div className="flex items-center gap-4 sm:gap-8">
             <button
               type="button"
               onClick={onPrev}
               aria-label="上一曲"
-              className="min-w-[48px] min-h-[48px] flex items-center justify-center text-white hover:opacity-80 cursor-pointer"
+              className="vp-icon-btn"
             >
               <SkipBack className="w-7 h-7 fill-current" />
             </button>
@@ -771,7 +756,7 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = ({
               type="button"
               onClick={onTogglePlay}
               aria-label={isPlaying ? '暂停' : '播放'}
-              className="w-16 h-16 rounded-full bg-white text-black flex items-center justify-center shadow-xl transition-transform hover:scale-105 active:scale-95 cursor-pointer"
+              className="vp-btn vp-btn-primary vp-btn-circle-lg"
             >
               {isPlaying ? (
                 <Pause className="w-7 h-7 fill-current" />
@@ -784,7 +769,7 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = ({
               type="button"
               onClick={onNext}
               aria-label="下一曲"
-              className="min-w-[48px] min-h-[48px] flex items-center justify-center text-white hover:opacity-80 cursor-pointer"
+              className="vp-icon-btn"
             >
               <SkipForward className="w-7 h-7 fill-current" />
             </button>
@@ -797,25 +782,68 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = ({
                 onClick={() => onDownloadOffline(track)}
                 disabled={isDownloading || isOfflineCached}
                 aria-label="离线下载"
-                className="min-w-[44px] min-h-[44px] flex items-center justify-center text-white/80 hover:text-white cursor-pointer"
+                className={`vp-icon-btn ${isOfflineCached ? 'vp-at' : ''}`}
               >
                 {isDownloading ? (
-                  <Loader2 className="w-5 h-5 animate-spin text-[#1ED760]" />
+                  <Loader2 className="w-5 h-5 animate-spin vp-pt" />
                 ) : isOfflineCached ? (
-                  <CheckCircle2 className="w-5 h-5 text-[#1ED760]" />
+                  <CheckCircle2 className="w-5 h-5" />
                 ) : (
                   <Download className="w-5 h-5" />
                 )}
               </button>
             ) : (
-              <div className="w-[44px]" />
+              <div className="w-[42px]" />
             )}
           </div>
         </div>
 
-        {/* Desktop Volume Row */}
-        <div className="hidden sm:flex items-center justify-center gap-3 mt-2">
-          <Volume2 className="w-4 h-4 text-white/70" />
+        {/* 底部功能行：收藏 / 下载 / 歌词 / 队列 */}
+        <div className="mt-1 grid grid-cols-4 gap-2">
+          <button
+            type="button"
+            onClick={() => onToggleLike(track)}
+            className="flex flex-col items-center justify-center gap-1 min-h-[48px] cursor-pointer"
+            aria-label="收藏"
+          >
+            <Heart className={`w-5 h-5 ${isLiked ? 'vp-pt fill-[var(--vp-primary)]' : 'vp-t2'}`} />
+            <span className={`text-[10px] font-medium ${isLiked ? 'vp-pt' : 'vp-t2'}`}>收藏</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onDownloadOffline(track)}
+            disabled={isDownloading || isOfflineCached}
+            className="flex flex-col items-center justify-center gap-1 min-h-[48px] cursor-pointer disabled:opacity-60"
+            aria-label="离线下载"
+          >
+            <Download className={`w-5 h-5 ${isOfflineCached ? 'vp-at' : 'vp-t2'}`} />
+            <span className={`text-[10px] font-medium ${isOfflineCached ? 'vp-at' : 'vp-t2'}`}>
+              {isDownloading ? `${downloadProgress}%` : isOfflineCached ? '已下载' : '下载'}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setMobileTab('lyrics')}
+            className="flex flex-col items-center justify-center gap-1 min-h-[48px] cursor-pointer"
+            aria-label="歌词"
+          >
+            <Mic2 className={`w-5 h-5 ${mobileTab === 'lyrics' ? 'vp-pt' : 'vp-t2'}`} />
+            <span className={`text-[10px] font-medium ${mobileTab === 'lyrics' ? 'vp-pt' : 'vp-t2'}`}>歌词</span>
+          </button>
+          <button
+            type="button"
+            onClick={onOpenQueue}
+            className="flex flex-col items-center justify-center gap-1 min-h-[48px] cursor-pointer"
+            aria-label="播放队列"
+          >
+            <ListMusic className="w-5 h-5 vp-t2" />
+            <span className="text-[10px] font-medium vp-t2">队列</span>
+          </button>
+        </div>
+
+        {/* 桌面端音量 */}
+        <div className="hidden sm:flex items-center justify-center gap-3 mt-1.5">
+          <Volume2 className="w-4 h-4 vp-t3" />
           <input
             type="range"
             min={0}
@@ -824,7 +852,7 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = ({
             value={volume}
             onChange={(e) => onVolumeChange(parseFloat(e.target.value))}
             aria-label="音量调节"
-            className="w-36 h-1 accent-[#1ED760] cursor-pointer"
+            className="w-36 vp-range cursor-pointer"
           />
         </div>
       </div>

@@ -34,6 +34,8 @@ interface TrackRowProps {
   resolvedCategory?: string;
   categoryOptions?: readonly string[];
   onChangeCategory?: (track: Track, category: string) => void;
+  /** 窄卡片场景：隐藏桌面端专辑/规格列，给标题留出空间 */
+  compact?: boolean;
 }
 
 export function formatDuration(seconds: number): string {
@@ -55,6 +57,10 @@ export function formatAudioSpec(track: Track): string {
   return parts.join(' · ');
 }
 
+function isHiResTrack(track: Track): boolean {
+  return Boolean(track.lossless || /flac|wav|ape|dsf|dff/i.test(track.format || ''));
+}
+
 export const TrackRow: React.FC<TrackRowProps> = ({
   track,
   index,
@@ -74,6 +80,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   resolvedCategory,
   categoryOptions,
   onChangeCategory,
+  compact = false,
 }) => {
   const isDownloading = typeof downloadProgress === 'number' && downloadProgress >= 0 && downloadProgress < 100;
   const [menuOpen, setMenuOpen] = useState(false);
@@ -92,87 +99,84 @@ export const TrackRow: React.FC<TrackRowProps> = ({
 
   return (
     <div
-      className={`group flex items-center gap-3 px-2 sm:px-4 py-1.5 rounded-md transition-colors ${
-        isCurrent ? 'bg-white/[0.1]' : 'hover:bg-white/[0.08]'
+      className={`group flex items-center gap-2 sm:gap-3 px-2 sm:px-3 py-1.5 rounded-2xl transition-colors ${
+        isCurrent ? 'bg-[var(--vp-soft)]' : 'hover:bg-[var(--vp-surface-2)]'
       }`}
     >
-      {/* Column 1: Spotify Track Number -> Play/Pause on Hover / Green Equalizer Bars when Playing */}
+      {/* 桌面端序号 / 播放状态 */}
       <button
         type="button"
         onClick={() => onPlay(track)}
         aria-label={isCurrent && isPlaying ? `暂停 ${track.title}` : `播放 ${track.title}`}
-        className="hidden sm:flex w-8 min-h-[44px] items-center justify-center shrink-0 cursor-pointer"
+        className="hidden md:flex w-7 min-h-[44px] items-center justify-center shrink-0 cursor-pointer"
       >
         {isCurrent && isPlaying ? (
           <>
             <span className="flex items-end gap-[2px] h-3.5 group-hover:hidden" aria-hidden="true">
-              <span className="w-[3px] h-full bg-[#1ED760] rounded-xs eq-bar-1" />
-              <span className="w-[3px] h-full bg-[#1ED760] rounded-xs eq-bar-2" />
-              <span className="w-[3px] h-full bg-[#1ED760] rounded-xs eq-bar-3" />
+              <span className="w-[3px] h-full bg-[var(--vp-primary)] rounded-xs eq-bar-1" />
+              <span className="w-[3px] h-full bg-[var(--vp-primary)] rounded-xs eq-bar-2" />
+              <span className="w-[3px] h-full bg-[var(--vp-primary)] rounded-xs eq-bar-3" />
             </span>
-            <Pause className="w-4 h-4 text-[#1ED760] fill-[#1ED760] hidden group-hover:block" />
+            <Pause className="w-4 h-4 text-[var(--vp-primary)] fill-[var(--vp-primary)] hidden group-hover:block" />
           </>
         ) : (
           <>
             <span
-              className={`text-sm font-mono-num group-hover:hidden ${
-                isCurrent ? 'text-[#1ED760] font-semibold' : 'text-[#B3B3B3]'
+              className={`text-xs font-mono-num group-hover:hidden ${
+                isCurrent ? 'text-[var(--vp-primary)] font-semibold' : 'text-[var(--vp-text-3)]'
               }`}
             >
               {index + 1}
             </span>
-            <Play className="w-4 h-4 text-white fill-white hidden group-hover:block" />
+            <Play className="w-4 h-4 text-[var(--vp-primary)] fill-[var(--vp-primary)] hidden group-hover:block" />
           </>
         )}
       </button>
 
-      {/* Column 2: Cover + Title + Artist (and inline spec on mobile) */}
+      {/* 封面 + 标题 + 歌手 */}
       <button
         type="button"
         onClick={() => onPlay(track)}
-        className="flex-1 min-w-0 flex items-center gap-3 text-left py-1 cursor-pointer"
+        className="flex-1 min-w-0 flex items-center gap-3 text-left py-0.5 cursor-pointer"
       >
-        <div className="relative w-10 h-10 rounded overflow-hidden shrink-0">
+        <div className="relative w-[52px] h-[52px] rounded-[14px] overflow-hidden shrink-0 shadow-sm">
           <CoverArt src={track.artwork} alt={track.title} className="w-full h-full" size="sm" />
-          <div
-            className={`sm:hidden absolute inset-0 flex items-center justify-center bg-black/55 transition-opacity ${
-              isCurrent ? 'opacity-100' : 'opacity-0'
-            }`}
-          >
-            {isCurrent && isPlaying ? (
-              <Pause className="w-4 h-4 text-[#1ED760] fill-[#1ED760]" />
-            ) : (
-              <Play className="w-4 h-4 text-white fill-white ml-0.5" />
-            )}
-          </div>
+          {isCurrent && (
+            <span className="absolute inset-0 flex items-center justify-center bg-black/35 text-white">
+              {isPlaying ? <Pause className="w-4 h-4 fill-current" /> : <Play className="w-4 h-4 fill-current ml-0.5" />}
+            </span>
+          )}
         </div>
 
         <div className="min-w-0 flex-1">
-          <p
-            className={`text-sm font-medium truncate ${
-              isCurrent ? 'text-[#1ED760]' : 'text-white'
-            }`}
-          >
-            {track.title}
-          </p>
-          <p className="text-xs text-[#B3B3B3] truncate mt-0.5">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <p
+              className={`text-[15px] font-medium leading-[1.35] truncate ${
+                isCurrent ? 'text-[var(--vp-primary)]' : 'text-[var(--vp-text)]'
+              }`}
+            >
+              {track.title}
+            </p>
+            {isHiResTrack(track) && <span className="vp-badge-sq">SQ</span>}
+          </div>
+          <p className="text-xs leading-[1.4] text-[var(--vp-text-2)] truncate mt-0.5">
             <span>{track.artist}</span>
             <span className="md:hidden"> · {formatAudioSpec(track)}</span>
-            {track.lossless && <span className="md:hidden text-[#1ED760]"> · 无损</span>}
           </p>
         </div>
       </button>
 
-      {/* Column 3: Album & Lossless Spec (Desktop) */}
-      <div className="hidden md:flex flex-col min-w-0 w-48 lg:w-64 pr-2">
-        <span className="text-xs text-[#B3B3B3] truncate">{track.album}</span>
-        <span className="text-[11px] font-mono-num text-[#7C7C7C] truncate">
-          {formatAudioSpec(track)}
-          {track.lossless ? ' · 无损' : ''}
-        </span>
-      </div>
+      {/* 专辑与音频规格（桌面端） */}
+      {!compact && (
+        <div className="hidden lg:flex flex-col min-w-0 w-44 xl:w-56 pr-2">
+          <span className="text-xs text-[var(--vp-text-2)] truncate">{track.album}</span>
+          <span className="text-[11px] font-mono-num text-[var(--vp-text-3)] truncate">
+            {formatAudioSpec(track)}
+          </span>
+        </div>
+      )}
 
-      {/* Column 4: Touch-friendly Actions + Duration */}
+      {/* 操作区 */}
       <div className="flex items-center shrink-0">
         {onChangeCategory && categoryOptions && (
           <select
@@ -181,79 +185,99 @@ export const TrackRow: React.FC<TrackRowProps> = ({
             onClick={(e) => e.stopPropagation()}
             aria-label="设置歌曲分类"
             title={`当前分类：${resolvedCategory || '自动'}`}
-            className="inline-block mr-0.5 sm:mr-1 max-w-[76px] sm:max-w-none rounded-full bg-white/[0.08] hover:bg-white/[0.16] border border-white/10 px-1.5 sm:px-2.5 py-1 text-[10px] sm:text-[11px] text-[#D4D4D4] focus:outline-none focus:border-[#1ED760] cursor-pointer"
+            className="hidden md:inline-block mr-1 max-w-[104px] rounded-full bg-[var(--vp-surface-2)] hover:bg-[var(--vp-surface-3)] border border-[var(--vp-border)] px-2.5 py-1 text-[11px] text-[var(--vp-text-2)] focus:outline-none focus:border-[var(--vp-primary)] cursor-pointer"
           >
-            <option value="" className="bg-[#282828] text-white">
+            <option value="" style={{background: 'var(--vp-surface)', color: 'var(--vp-text)'}}>
               {resolvedCategory ? `自动(${resolvedCategory})` : '自动分类'}
             </option>
             {categoryOptions.map((cat) => (
-              <option key={cat} value={cat} className="bg-[#282828] text-white">
+              <option key={cat} value={cat} style={{background: 'var(--vp-surface)', color: 'var(--vp-text)'}}>
                 {cat}
               </option>
             ))}
           </select>
         )}
 
-        {onPlayNext && (
+        {onPlayNext && !compact && (
           <button
             type="button"
             onClick={() => onPlayNext(track)}
             aria-label="下一首播放"
             title="下一首播放"
-            className="hidden sm:flex min-w-[38px] min-h-[44px] items-center justify-center text-[#B3B3B3] hover:text-[#1ED760] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-colors cursor-pointer"
+            className="hidden sm:flex min-w-[36px] min-h-[44px] items-center justify-center text-[var(--vp-text-3)] hover:text-[var(--vp-primary)] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer"
           >
             <ListStart className="w-4 h-4" />
           </button>
         )}
 
-        <button
-          type="button"
-          onClick={() => onToggleLike(track)}
-          aria-label={isLiked ? '取消喜欢' : '添加到我喜欢的音乐'}
-          className={`min-w-[40px] sm:min-w-[44px] min-h-[44px] flex items-center justify-center transition-colors cursor-pointer ${
-            isLiked
-              ? 'text-[#1ED760] opacity-100'
-              : 'text-[#B3B3B3] hover:text-white sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100'
-          }`}
-        >
-          <Heart className={`w-4 h-4 ${isLiked ? 'fill-[#1ED760]' : ''}`} />
-        </button>
+        {!compact && (
+          <button
+            type="button"
+            onClick={() => onToggleLike(track)}
+            aria-label={isLiked ? '取消喜欢' : '添加到我喜欢的音乐'}
+            className={`min-w-[38px] sm:min-w-[42px] min-h-[44px] hidden sm:flex items-center justify-center transition-colors cursor-pointer ${
+              isLiked
+                ? 'text-[var(--vp-primary)] opacity-100'
+                : 'text-[var(--vp-text-3)] hover:text-[var(--vp-primary)] sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100'
+            }`}
+          >
+            <Heart className={`w-[18px] h-[18px] ${isLiked ? 'fill-current' : ''}`} />
+          </button>
+        )}
 
-        {track.source !== 'local' && (
+        {!compact && track.source !== 'local' && (
           <button
             type="button"
             onClick={() => onDownloadOffline(track)}
             disabled={isDownloading || isOfflineCached}
             aria-label={isOfflineCached ? '已离线缓存' : '离线下载'}
-            className={`hidden sm:flex min-w-[44px] min-h-[44px] items-center justify-center transition-colors cursor-pointer ${
+            className={`hidden sm:flex min-w-[42px] min-h-[44px] items-center justify-center transition-colors cursor-pointer ${
               isOfflineCached || isDownloading
                 ? 'opacity-100'
-                : 'text-[#B3B3B3] hover:text-white sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100'
+                : 'text-[var(--vp-text-3)] hover:text-[var(--vp-primary)] sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100'
             }`}
           >
             {isDownloading ? (
-              <span className="inline-flex items-center gap-1 text-[11px] font-mono-num text-[#1ED760]">
+              <span className="inline-flex items-center gap-1 text-[11px] font-mono-num text-[var(--vp-primary)]">
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 {downloadProgress}%
               </span>
             ) : isOfflineCached ? (
-              <CheckCircle2 className="w-4 h-4 text-[#1ED760]" />
+              <CheckCircle2 className="w-[18px] h-[18px] text-[var(--vp-accent)]" />
             ) : (
-              <Download className="w-4 h-4" />
+              <Download className="w-[18px] h-[18px]" />
             )}
           </button>
         )}
 
-        <button
-          type="button"
-          onClick={() => onAddToPlaylist(track)}
-          aria-label="添加到歌单"
-          className="hidden sm:flex min-w-[44px] min-h-[44px] items-center justify-center text-[#B3B3B3] hover:text-white sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 transition-colors cursor-pointer"
-        >
-          <ListPlus className="w-4 h-4" />
-        </button>
+        {!compact && (
+          <button
+            type="button"
+            onClick={() => onAddToPlaylist(track)}
+            aria-label="添加到歌单"
+            className="hidden sm:flex min-w-[42px] min-h-[44px] items-center justify-center text-[var(--vp-text-3)] hover:text-[var(--vp-primary)] sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer"
+          >
+            <ListPlus className="w-[18px] h-[18px]" />
+          </button>
+        )}
 
-        {(onPlayNext || onAddToQueue || track.source !== 'local') && (
+        {onRemoveFromView && (
+          <button
+            type="button"
+            onClick={() => onRemoveFromView(track)}
+            aria-label={removeLabel}
+            title={removeLabel}
+            className="hidden sm:flex min-w-[42px] min-h-[44px] items-center justify-center text-[var(--vp-text-3)] hover:text-[var(--vp-danger)] sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer"
+          >
+            <Trash2 className="w-[18px] h-[18px]" />
+          </button>
+        )}
+
+        <span className="block w-[44px] sm:w-[52px] text-right text-xs font-mono-num text-[var(--vp-text-2)] pr-1">
+          {track.duration > 0 ? formatDuration(track.duration) : '--:--'}
+        </span>
+
+        {(onPlayNext || onAddToQueue || track.source !== 'local' || onRemoveFromView) && (
           <div ref={menuRef} className="relative">
             <button
               type="button"
@@ -263,15 +287,16 @@ export const TrackRow: React.FC<TrackRowProps> = ({
               }}
               aria-label="更多曲目操作"
               title="队列与更多操作"
-              className="min-w-[40px] min-h-[44px] flex items-center justify-center text-[#B3B3B3] hover:text-white sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 transition-colors cursor-pointer"
+              className="min-w-[36px] min-h-[44px] flex items-center justify-center text-[var(--vp-text-3)] hover:text-[var(--vp-primary)] transition-colors cursor-pointer"
             >
-              <MoreHorizontal className="w-4 h-4" />
+              <MoreHorizontal className="w-[18px] h-[18px]" />
             </button>
 
             {menuOpen && (
               <div
                 onClick={(e) => e.stopPropagation()}
-                className="absolute right-0 top-10 z-30 w-44 rounded-xl bg-[#282828] border border-white/10 shadow-2xl py-1.5 text-xs"
+                className="absolute right-0 top-10 z-30 w-44 rounded-2xl py-1.5 text-xs shadow-xl border border-[var(--vp-border)]"
+                style={{background: 'var(--vp-surface)', boxShadow: 'var(--vp-shadow-lg)'}}
               >
                 {onPlayNext && (
                   <button
@@ -280,9 +305,9 @@ export const TrackRow: React.FC<TrackRowProps> = ({
                       setMenuOpen(false);
                       onPlayNext(track);
                     }}
-                    className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left text-white hover:bg-white/10 cursor-pointer"
+                    className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left text-[var(--vp-text)] hover:bg-[var(--vp-surface-2)] cursor-pointer"
                   >
-                    <ListStart className="w-4 h-4 text-[#1ED760]" />
+                    <ListStart className="w-4 h-4 vp-pt" />
                     <span>下一首播放</span>
                   </button>
                 )}
@@ -293,9 +318,9 @@ export const TrackRow: React.FC<TrackRowProps> = ({
                       setMenuOpen(false);
                       onAddToQueue(track);
                     }}
-                    className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left text-white hover:bg-white/10 cursor-pointer"
+                    className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left text-[var(--vp-text)] hover:bg-[var(--vp-surface-2)] cursor-pointer"
                   >
-                    <ListEnd className="w-4 h-4 text-[#B3B3B3]" />
+                    <ListEnd className="w-4 h-4 vp-t3" />
                     <span>加入播放队列</span>
                   </button>
                 )}
@@ -303,11 +328,22 @@ export const TrackRow: React.FC<TrackRowProps> = ({
                   type="button"
                   onClick={() => {
                     setMenuOpen(false);
+                    onToggleLike(track);
+                  }}
+                  className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left text-[var(--vp-text)] hover:bg-[var(--vp-surface-2)] cursor-pointer ${compact ? '' : 'sm:hidden'}"
+                >
+                  <Heart className={`w-4 h-4 vp-pt ${isLiked ? 'fill-current' : ''}`} />
+                  <span>{isLiked ? '取消喜欢' : '喜欢'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
                     onAddToPlaylist(track);
                   }}
-                  className="sm:hidden w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left text-white hover:bg-white/10 cursor-pointer"
+                  className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left text-[var(--vp-text)] hover:bg-[var(--vp-surface-2)] cursor-pointer ${compact ? '' : 'sm:hidden'}"
                 >
-                  <ListPlus className="w-4 h-4 text-[#B3B3B3]" />
+                  <ListPlus className="w-4 h-4 vp-t3" />
                   <span>添加到歌单</span>
                 </button>
                 {track.source !== 'local' && !isOfflineCached && (
@@ -317,31 +353,29 @@ export const TrackRow: React.FC<TrackRowProps> = ({
                       setMenuOpen(false);
                       onDownloadOffline(track);
                     }}
-                    className="sm:hidden w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left text-white hover:bg-white/10 cursor-pointer"
+                    className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left text-[var(--vp-text)] hover:bg-[var(--vp-surface-2)] cursor-pointer ${compact ? '' : 'sm:hidden'}"
                   >
-                    <Download className="w-4 h-4 text-[#B3B3B3]" />
+                    <Download className="w-4 h-4 vp-t3" />
                     <span>离线缓存</span>
+                  </button>
+                )}
+                {onRemoveFromView && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onRemoveFromView(track);
+                    }}
+                    className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left text-[var(--vp-danger)] hover:bg-[var(--vp-surface-2)] cursor-pointer ${compact ? '' : 'sm:hidden'}"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    <span>{removeLabel}</span>
                   </button>
                 )}
               </div>
             )}
           </div>
         )}
-
-        {onRemoveFromView && (
-          <button
-            type="button"
-            onClick={() => onRemoveFromView(track)}
-            aria-label={removeLabel}
-            className="min-w-[44px] min-h-[44px] flex items-center justify-center text-[#B3B3B3] hover:text-rose-400 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 transition-colors cursor-pointer"
-          >
-            <Trash2 className="w-4 h-4" />
-          </button>
-        )}
-
-        <span className="hidden sm:inline-block w-12 text-right text-xs font-mono-num text-[#B3B3B3] pr-1">
-          {track.duration > 0 ? formatDuration(track.duration) : '--:--'}
-        </span>
       </div>
     </div>
   );
