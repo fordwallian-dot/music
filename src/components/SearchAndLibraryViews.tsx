@@ -61,6 +61,7 @@ export interface SearchViewProps {
   onFetchAndPlayKeyword: (kw: string, candidate?: WishlistCandidate) => void;
   onAddKeywordToWishlist: (kw: string) => void;
   onClearNetSearch: () => void;
+  onRemoveTrack?: (track: Track) => void | Promise<void>;
   renderTrackTableHeader: () => React.ReactNode;
   renderTrackList: (
     tracks: Track[],
@@ -71,6 +72,9 @@ export interface SearchViewProps {
       withCategory?: boolean;
       offset?: number;
       compact?: boolean;
+      removeLabel?: string;
+      canRemove?: (track: Track) => boolean;
+      onRemove?: (track: Track) => void | Promise<void>;
     }
   ) => React.ReactNode;
 }
@@ -100,6 +104,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
   onFetchAndPlayKeyword,
   onAddKeywordToWishlist,
   onClearNetSearch,
+  onRemoveTrack,
   renderTrackTableHeader,
   renderTrackList,
 }) => {
@@ -384,6 +389,9 @@ export const SearchView: React.FC<SearchViewProps> = ({
                   label: `搜索「${searchQuery}」`,
                   list: searchResults,
                   compact: true,
+                  removeLabel: '删除歌曲',
+                  canRemove: (t) => t.source === 'server' || t.source === 'local',
+                  onRemove: onRemoveTrack,
                 })}
               </div>
             </div>
@@ -401,6 +409,9 @@ export const SearchView: React.FC<SearchViewProps> = ({
                   label: `搜索「${searchQuery}」`,
                   list: searchResults,
                   offset: 4,
+                  removeLabel: '删除歌曲',
+                  canRemove: (t) => t.source === 'server' || t.source === 'local',
+                  onRemove: onRemoveTrack,
                 })}
               </div>
             </div>

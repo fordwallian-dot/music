@@ -1,5 +1,6 @@
-import React from 'react';
+import React, {useMemo, useState} from 'react';
 import {
+  CheckSquare,
   Download,
   Globe,
   HardDriveDownload,
@@ -11,6 +12,7 @@ import {
   RefreshCw,
   Search,
   Sliders,
+  Trash2,
   X,
 } from 'lucide-react';
 import type {
@@ -111,6 +113,9 @@ export interface DiscoverViewProps {
   currentTrack: Track | null;
   isPlaying: boolean;
   onPlayTrack: (track: Track, list?: Track[], label?: string) => void;
+  onQuickPlay?: () => void;
+  onRemoveServerTrack?: (track: Track) => void | Promise<void>;
+  onBatchRemoveServerTracks?: (tracks: Track[]) => void | Promise<void>;
   renderTrackTableHeader: () => React.ReactNode;
   renderTrackList: (
     tracks: Track[],
@@ -121,6 +126,12 @@ export interface DiscoverViewProps {
       withCategory?: boolean;
       offset?: number;
       compact?: boolean;
+      removeLabel?: string;
+      canRemove?: (track: Track) => boolean;
+      onRemove?: (track: Track) => void | Promise<void>;
+      selectable?: boolean;
+      selectedIds?: Set<string>;
+      onToggleSelect?: (track: Track) => void;
     }
   ) => React.ReactNode;
 }
@@ -182,9 +193,34 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
   currentTrack,
   isPlaying,
   onPlayTrack,
+  onQuickPlay,
+  onRemoveServerTrack,
+  onBatchRemoveServerTracks,
   renderTrackTableHeader,
   renderTrackList,
 }) => {
+  const [batchMode, setBatchMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+
+  const deletableTracks = useMemo(
+    () => discoverFilteredTracks.filter((t) => t.source === 'server' || t.source === 'local'),
+    [discoverFilteredTracks]
+  );
+
+  const selectedTracks = useMemo(
+    () => deletableTracks.filter((t) => selectedIds.has(t.id)),
+    [deletableTracks, selectedIds]
+  );
+
+  const handleToggleSelect = (track: Track) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(track.id)) next.delete(track.id);
+      else next.add(track.id);
+      return next;
+    });
+  };
+
   return (
     <div className="space-y-5 sm:space-y-6">
       {/* 移动端搜索入口 */}
@@ -211,8 +247,14 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
         <button
           type="button"
           onClick={() => {
-            const pool = recommendations.length > 0 ? recommendations : serverTracks;
-            if (pool[0]) onPlayTrack(pool[0], pool, '每日推荐');
+            if (onQuickPlay) {
+              onQuickPlay();
+              return;
+            }
+            const pool = serverTracks.length > 0 ? serverTracks : recommendations;
+            if (pool[0]) {
+              onPlayTrack(pool[0], pool, serverTracks.length > 0 ? '云服务器曲库' : '每日推荐');
+            }
           }}
           className="vp-btn vp-btn-primary vp-btn-sm shrink-0"
         >
@@ -783,6 +825,21 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
               <ListMusic className="w-3.5 h-3.5" />
               <span>心愿单添歌</span>
             </button>
+            {onBatchRemoveServerTracks && deletableTracks.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setBatchMode((v) => {
+                    if (v) setSelectedIds(new Set());
+                    return !v;
+                  });
+                }}
+                className={`vp-chip ${batchMode ? 'vp-chip-active' : ''}`}
+              >
+                <CheckSquare className="w-3.5 h-3.5" />
+                <span>{batchMode ? '退出管理' : '批量删除'}</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -905,17 +962,66 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
             )}
           </div>
         ) : (
-          <div className="vp-card p-1.5 sm:p-2">
-            {renderTrackTableHeader()}
-            {renderTrackList(discoverFilteredTracks, {
-              label: librarySearchQuery.trim()
-                ? `曲库搜索「${librarySearchQuery.trim()}」`
-                : selectedGenre === '全部'
-                  ? '云端曲库精选'
-                  : selectedGenre,
-              list: discoverFilteredTracks,
-              withCategory: true,
-            })}
+          <div className="space-y-2.5">
+            {batchMode && onBatchRemoveServerTracks && deletableTracks.length > 0 && (
+              <div
+                className="vp-card-flat px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
+                style={{border: '1px solid color-mix(in srgb, var(--vp-primary) 30%, var(--vp-border))'}}
+              >
+                <div className="flex items-center gap-3 text-xs">
+                  <span className="font-semibold vp-t1">
+                    已选 {selectedTracks.length} / {deletableTracks.length} 首
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedIds(new Set(deletableTracks.map((t) => t.id)))}
+                    className="font-semibold vp-pt hover:underline cursor-pointer"
+                  >
+                    全选
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedIds(new Set())}
+                    className="vp-t2 hover:vp-t1 cursor-pointer"
+                  >
+                    清空选择
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  disabled={selectedTracks.length === 0}
+                  onClick={() => {
+                    void Promise.resolve(onBatchRemoveServerTracks(selectedTracks)).then(() => {
+                      setSelectedIds(new Set());
+                      setBatchMode(false);
+                    });
+                  }}
+                  className="vp-btn vp-btn-sm rounded-full disabled:opacity-45"
+                  style={{background: 'var(--vp-danger)', color: '#fff'}}
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>删除所选 ({selectedTracks.length})</span>
+                </button>
+              </div>
+            )}
+            <div className="vp-card p-1.5 sm:p-2">
+              {renderTrackTableHeader()}
+              {renderTrackList(discoverFilteredTracks, {
+                label: librarySearchQuery.trim()
+                  ? `曲库搜索「${librarySearchQuery.trim()}」`
+                  : selectedGenre === '全部'
+                    ? '云端曲库精选'
+                    : selectedGenre,
+                list: discoverFilteredTracks,
+                withCategory: true,
+                removeLabel: '删除歌曲',
+                canRemove: (t) => t.source === 'server' || t.source === 'local',
+                onRemove: onRemoveServerTrack,
+                selectable: batchMode,
+                selectedIds,
+                onToggleSelect: handleToggleSelect,
+              })}
+            </div>
           </div>
         )}
 

@@ -399,7 +399,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
                       setMenuOpen(false);
                       onRemoveFromView(track);
                     }}
-                    className={`w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left text-[var(--vp-danger)] hover:bg-[var(--vp-surface-2)] cursor-pointer ${compact ? '' : 'sm:hidden'}`}
+                    className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left text-[var(--vp-danger)] hover:bg-[var(--vp-surface-2)] cursor-pointer border-t border-[var(--vp-border)] mt-1"
                   >
                     <Trash2 className="w-4 h-4" />
                     <span>{removeLabel}</span>

@@ -1,5 +1,6 @@
 import {execFile} from 'child_process';
 import fs from 'fs';
+import {parseFile} from 'music-metadata';
 import path from 'path';
 import {promisify} from 'util';
 import type {Track, WishlistCandidate} from '../src/types/music.ts';
@@ -17,7 +18,10 @@ const execFileAsync = promisify(execFile);
 
 const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
-const MIN_AUDIO_BYTES = 100 * 1024;
+const MIN_AUDIO_BYTES = 500 * 1024;
+const MIN_SHORT_AUDIO_BYTES = 100 * 1024;
+const MIN_DURATION_SEC = 90;
+const MAX_DURATION_SEC = 600;
 const SEARCH_CACHE_TTL_MS = 120_000;
 
 export interface FastCandidate extends WishlistCandidate {
@@ -77,55 +81,235 @@ function tokenizeKeyword(keyword: string): string[] {
     .filter(Boolean);
 }
 
-const BAD_WORDS = [
+const HARD_REJECT_PHRASES = [
+  '创作的原声',
+  '抖音原声',
+  '快手原声',
+  '视频原声',
+  '网友原声',
   '伴奏',
   '纯音乐',
-  'instrumental',
+  '消音',
+  '无人声',
+  '人声消除',
+  'ktv版',
   'karaoke',
-  'ktv',
+  'instrumental',
+  '钢琴版',
+  '吉他版',
+  '古筝版',
+  '笛子版',
+  '二胡版',
+  '小提琴版',
+  '萨克斯版',
+  '八音盒',
+  '轻音乐',
+  '翻奏',
+  '演奏版',
+  '器乐版',
+  '翻唱',
+  '翻自',
+  '原唱:',
+  '原唱：',
+  '(原唱',
+  '（原唱',
+  '[原唱',
+  '【原唱',
+  '弹唱',
+  '清唱',
+  '合唱版',
+  'ai翻唱',
+  'ai版',
+  '仿唱',
+  'dj版',
+  '电音版',
+  '夜店版',
+  '车载版',
+  '串烧',
+  'mashup',
+  '混音',
+  '0.8x',
+  '0.85x',
+  '0.9x',
+  '1.1x',
+  '1.2x',
+  '1.25x',
+  '1.5x',
+  '变速',
+  '加速',
+  '慢速',
+  '降调',
+  '升调',
+  '男声版',
+  '女声版',
+  '戏腔版',
+  '鬼畜',
+  '念白',
+  '朗诵',
+  '演唱会',
+  '现场版',
+  '现场',
+  'livehouse',
+  '独奏',
+  '指弹',
+  '鼓谱',
+  '吉他谱',
+  '钢琴谱',
+  '简谱',
+  '曲谱',
+  '教学',
+  '教程',
+  '扒谱',
+  '反应',
+  'reaction',
+  '合集',
+  '盘点',
   '铃声',
   '片段',
+  '试听',
   '小样',
-  'dj版',
-  'remix',
-  '翻唱',
-  'cover',
-  '0.8x',
-  '1.2x',
+  '前奏',
+  '高潮版',
+  '副歌',
+  '配乐',
 ];
 
-function scoreCandidate(cand: FastCandidate, tokens: string[], rawKeyword: string): number {
+const HARD_REJECT_WORD_REGEXES: Array<{label: string; re: RegExp}> = [
+  {label: 'dj', re: /\bdj\b/i},
+  {label: 'live', re: /\blive\b/i},
+  {label: 'cover', re: /\bcover\b/i},
+  {label: 'remix', re: /\bremix\b/i},
+  {label: 'ktv', re: /\bktv\b/i},
+  {label: 'beat', re: /\bbeat\b/i},
+  {label: 'bgm', re: /\bbgm\b/i},
+  {label: 'demo', re: /\bdemo\b/i},
+];
+
+function isShortVersionRequested(rawKeyword: string): boolean {
+  const kw = rawKeyword.toLowerCase();
+  return ['片段', '铃声', '前奏', '试听', '小样', 'demo'].some((w) => kw.includes(w));
+}
+
+function getPureSongTitle(cand: FastCandidate): string {
+  const dashIdx = cand.title.indexOf(' - ');
+  if ((cand.source === 'kuwo' || cand.source === 'audius') && dashIdx > 0) {
+    return cand.title.slice(dashIdx + 3).trim();
+  }
+  return cand.title;
+}
+
+function isCandidateRelevant(cand: FastCandidate, tokens: string[]): boolean {
+  const normTokens = tokens.map(normalizeMatch).filter(Boolean);
+  if (normTokens.length === 0) return true;
+
   const titleN = normalizeMatch(cand.title);
+  const songTitleN = normalizeMatch(getPureSongTitle(cand));
+  const artistN = normalizeMatch(cand.artist);
+  const combined = `${titleN} ${artistN}`;
+
+  if (normTokens.length === 1) {
+    const t0 = normTokens[0];
+    return titleN.includes(t0) || artistN.includes(t0);
+  }
+
+  // Multi-token query (e.g. "晴天 周杰伦" or "周杰伦 晴天"):
+  // every token must hit title/artist, and at least one token must hit song title.
+  const allHit = normTokens.every((nt) => combined.includes(nt));
+  if (!allHit) return false;
+
+  const anyTitleHit = normTokens.some((nt) => songTitleN.includes(nt));
+  if (!anyTitleHit) return false;
+
+  // For structured Kuwo metadata, ensure the listed artist matches at least one query token
+  // so cover artists crediting "(原唱:周杰伦)" in title cannot impersonate the original singer.
+  if (cand.source === 'kuwo') {
+    const artistMatched = normTokens.some((nt) => artistN.includes(nt));
+    if (!artistMatched) return false;
+  }
+
+  return true;
+}
+
+function getCandidateRejectReason(
+  cand: FastCandidate,
+  tokens: string[],
+  rawKeyword: string
+): string | null {
+  const kwLower = rawKeyword.toLowerCase();
+  const rawLower = `${cand.title} ${cand.artist}`.toLowerCase();
+  const artistTrim = (cand.artist || '').trim();
+  const songTitleTrim = getPureSongTitle(cand).trim();
+
+  if ((artistTrim.startsWith('@') || songTitleTrim.startsWith('@')) && !rawKeyword.includes('@')) {
+    return '短视频原声账号';
+  }
+
+  for (const phrase of HARD_REJECT_PHRASES) {
+    if (rawLower.includes(phrase) && !kwLower.includes(phrase)) {
+      return `非原唱版本（含「${phrase}」）`;
+    }
+  }
+
+  for (const {label, re} of HARD_REJECT_WORD_REGEXES) {
+    if (re.test(rawLower) && !re.test(kwLower)) {
+      return `非原唱版本（含「${label}」）`;
+    }
+  }
+
+  const plusCount = (cand.title.match(/\+/g) || []).length;
+  if (plusCount >= 2 && !rawKeyword.includes('+')) {
+    return '多首串烧合集';
+  }
+
+  if (!isShortVersionRequested(rawKeyword) && cand.durationSec && cand.durationSec > 0) {
+    if (cand.durationSec < MIN_DURATION_SEC) {
+      return `时长仅 ${cand.durationSec} 秒（低于 90 秒原唱标准）`;
+    }
+    if (cand.durationSec > MAX_DURATION_SEC) {
+      return `时长 ${cand.durationSec} 秒（疑似合集/长视频）`;
+    }
+  }
+
+  if (!isCandidateRelevant(cand, tokens)) {
+    return '歌名或歌手不匹配';
+  }
+
+  return null;
+}
+
+function scoreCandidate(cand: FastCandidate, tokens: string[]): number {
+  const titleN = normalizeMatch(cand.title);
+  const songTitleN = normalizeMatch(getPureSongTitle(cand));
   const artistN = normalizeMatch(cand.artist);
   const combined = `${titleN} ${artistN}`;
   const rawLower = `${cand.title} ${cand.artist}`.toLowerCase();
-  const kwLower = rawKeyword.toLowerCase();
 
   let score = 0;
   const normTokens = tokens.map(normalizeMatch).filter(Boolean);
   let hits = 0;
   for (const nt of normTokens) {
     if (combined.includes(nt)) hits += 1;
-    if (titleN === nt) score += 60;
-    if (artistN === nt) score += 45;
+    if (songTitleN === nt || titleN === nt) score += 70;
+    if (artistN === nt) score += 55;
   }
   if (normTokens.length > 0 && hits === normTokens.length) score += 80;
   else score += hits * 20;
 
-  if (cand.source === 'kuwo') score += 30;
-  else if (cand.source === 'bilibili') score += 18;
+  if (cand.source === 'kuwo') score += 35;
+  else if (cand.source === 'bilibili') score += 16;
   else if (cand.source === 'youtube') score += 16;
   else if (cand.source === 'audius') score += 10;
 
-  if (cand.durationSec && cand.durationSec >= 60 && cand.durationSec <= 600) {
-    score += 20;
+  // Prefer normal full-song duration (2.5~6 min gets highest bonus, >=90s gets base bonus)
+  if (cand.durationSec) {
+    if (cand.durationSec >= 150 && cand.durationSec <= 380) score += 28;
+    else if (cand.durationSec >= MIN_DURATION_SEC && cand.durationSec <= MAX_DURATION_SEC) score += 16;
   }
 
-  for (const bw of BAD_WORDS) {
-    if (rawLower.includes(bw) && !kwLower.includes(bw)) {
-      score -= 70;
-    }
+  if (['官方', 'official', '完整版', '原版', 'mv', 'hi-res', '无损'].some((w) => rawLower.includes(w))) {
+    score += 12;
   }
+
   return score;
 }
 
@@ -201,7 +385,7 @@ async function searchKuwoDirect(keyword: string, limit = 8): Promise<FastCandida
     });
     const res = await fetch(`https://search.kuwo.cn/r.s?${qs.toString()}`, {
       headers: {'User-Agent': BROWSER_UA, Referer: 'https://www.kuwo.cn/'},
-      signal: AbortSignal.timeout(4500),
+      signal: AbortSignal.timeout(7500),
     });
     if (!res.ok) return [];
     const text = await res.text();
@@ -320,7 +504,7 @@ async function searchBilibiliDirect(keyword: string, limit = 6): Promise<FastCan
       const artist = decodeHtml(item.author || 'B站UP主');
       if (!bvid || !title) continue;
       const durationSec = parseBiliDuration(item.duration);
-      if (durationSec && (durationSec < 25 || durationSec > 900)) continue;
+      if (durationSec && (durationSec < 30 || durationSec > 900)) continue;
       const coverUrl = item.pic?.startsWith('//') ? `https:${item.pic}` : item.pic;
       out.push({
         index: out.length,
@@ -408,9 +592,9 @@ export async function fastSearchMusicCandidates(rawKeyword: string): Promise<{
   const logs: string[] = [];
   const startedAt = Date.now();
   const [kuwoRes, biliRes, ytRes, audiusRes] = await Promise.allSettled([
-    searchKuwoDirect(keyword, 8),
-    searchBilibiliDirect(keyword, 6),
-    searchYouTubeWithYtDlp(keyword, 4),
+    searchKuwoDirect(keyword, 15),
+    searchBilibiliDirect(keyword, 10),
+    searchYouTubeWithYtDlp(keyword, 6),
     searchAudiusTracks(keyword, 4),
   ]);
 
@@ -445,8 +629,22 @@ export async function fastSearchMusicCandidates(rawKeyword: string): Promise<{
   }
 
   const tokens = tokenizeKeyword(keyword);
-  const ranked = rawList
-    .map((c) => ({c, score: scoreCandidate(c, tokens, keyword)}))
+  const accepted: FastCandidate[] = [];
+  let rejectedCount = 0;
+  for (const cand of rawList) {
+    const reason = getCandidateRejectReason(cand, tokens, keyword);
+    if (reason) {
+      rejectedCount += 1;
+      continue;
+    }
+    accepted.push(cand);
+  }
+  if (rejectedCount > 0) {
+    logs.push(`[fast] 已按原唱标准过滤 ${rejectedCount} 条非原版/短片段/不匹配候选`);
+  }
+
+  const ranked = accepted
+    .map((c) => ({c, score: scoreCandidate(c, tokens)}))
     .sort((a, b) => b.score - a.score)
     .slice(0, 12)
     .map((item, idx) => ({
@@ -456,7 +654,7 @@ export async function fastSearchMusicCandidates(rawKeyword: string): Promise<{
     }));
 
   const elapsed = ((Date.now() - startedAt) / 1000).toFixed(2);
-  logs.push(`[fast] 并发检索完成，耗时 ${elapsed}s，共 ${ranked.length} 条`);
+  logs.push(`[fast] 并发检索完成，耗时 ${elapsed}s，通过原唱筛选 ${ranked.length} 条`);
 
   searchCache.set(cacheKey, {
     expiresAt: Date.now() + SEARCH_CACHE_TTL_MS,
@@ -470,16 +668,60 @@ export async function fastSearchMusicCandidates(rawKeyword: string): Promise<{
     logs,
     message:
       ranked.length === 0
-        ? '暂未检索到可用候选；如需从 YouTube/B站抓取，请先在「平台账号」中配置对应账号'
+        ? '未找到符合完整原唱标准（≥90秒、非翻唱/DJ/伴奏/短视频原声）的候选；如需其他版本，请在关键词中加入 Live / 翻唱 / DJ'
         : undefined,
   };
+}
+
+function cleanupDownloadedArtifacts(audioPath: string): void {
+  const base = audioPath.slice(0, audioPath.length - path.extname(audioPath).length);
+  for (const p of [audioPath, `${audioPath}.part`, `${base}.jpg`, `${base}.png`, `${base}.lrc`]) {
+    try {
+      if (fs.existsSync(p)) fs.unlinkSync(p);
+    } catch {
+      // ignore cleanup error
+    }
+  }
+}
+
+async function verifyDownloadedAudio(audioPath: string, rawKeyword: string): Promise<void> {
+  if (!fs.existsSync(audioPath)) {
+    throw new Error('音频文件未生成');
+  }
+  const allowShort = isShortVersionRequested(rawKeyword);
+  const minBytes = allowShort ? MIN_SHORT_AUDIO_BYTES : MIN_AUDIO_BYTES;
+  const size = fs.statSync(audioPath).size;
+  if (size < minBytes) {
+    cleanupDownloadedArtifacts(audioPath);
+    throw new Error(`音频文件过小 (${Math.round(size / 1024)} KB)，疑似试听片段或无效文件，已自动丢弃`);
+  }
+  if (!allowShort) {
+    try {
+      const meta = await parseFile(audioPath, {skipCovers: true, duration: true});
+      const dur = meta.format.duration || 0;
+      if (dur > 0 && dur < MIN_DURATION_SEC) {
+        cleanupDownloadedArtifacts(audioPath);
+        throw new Error(`音频实际时长仅 ${Math.round(dur)} 秒（低于 90 秒原唱标准，疑似试听片段/短视频原声），已自动跳过`);
+      }
+      if (dur > MAX_DURATION_SEC) {
+        cleanupDownloadedArtifacts(audioPath);
+        throw new Error(`音频时长 ${Math.round(dur)} 秒（超过 10 分钟，疑似合集/直播），已自动跳过`);
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('已自动')) {
+        throw err;
+      }
+      // If duration parsing fails on a valid >=500KB audio file, allow it rather than breaking playback
+    }
+  }
 }
 
 async function downloadBinaryFile(
   url: string,
   destPath: string,
   headers: Record<string, string>,
-  timeoutMs = 25000
+  timeoutMs = 25000,
+  minBytes = MIN_AUDIO_BYTES
 ): Promise<number> {
   const res = await fetch(url, {
     headers,
@@ -494,8 +736,8 @@ async function downloadBinaryFile(
     throw new Error(`上游返回非音频内容 (${ctype})`);
   }
   const buf = Buffer.from(await res.arrayBuffer());
-  if (buf.length < MIN_AUDIO_BYTES) {
-    throw new Error(`音频文件过小 (${buf.length} bytes)`);
+  if (buf.length < minBytes) {
+    throw new Error(`音频文件过小 (${Math.round(buf.length / 1024)} KB，疑似试听片段)`);
   }
   const tmpPath = destPath + '.part';
   fs.writeFileSync(tmpPath, buf);
@@ -925,14 +1167,14 @@ export async function fastFetchSingleTrack(
       fallbackToPython: true,
       keyword,
       skippedExisting: false,
-      message: '极速直连通道未找到匹配候选，尝试备用引擎...',
+      message: '未找到符合完整原唱标准（≥90秒、非翻唱/DJ/伴奏/片段）的音源，尝试备用引擎...',
       logs,
       tracks: getServerLibraryTracks(),
     };
   }
 
   let lastErr = '';
-  for (const cand of candidateList.slice(0, 3)) {
+  for (const cand of candidateList.slice(0, 4)) {
     try {
       const t0 = Date.now();
       let dl: {filePath: string; title: string; artist: string; ext: string; bytes: number};
@@ -947,6 +1189,8 @@ export async function fastFetchSingleTrack(
       } else {
         continue;
       }
+
+      await verifyDownloadedAudio(dl.filePath, keyword);
 
       const elapsed = ((Date.now() - t0) / 1000).toFixed(1);
       writeFetchManifestEntry(keyword, {
@@ -980,7 +1224,7 @@ export async function fastFetchSingleTrack(
     fallbackToPython: true,
     keyword,
     skippedExisting: false,
-    message: lastErr || '直连抓取失败',
+    message: lastErr || '直连抓取失败（未匹配到合规完整原唱）',
     logs,
     tracks: getServerLibraryTracks(),
   };

@@ -6,7 +6,6 @@ import path from 'path';
 import {Readable} from 'stream';
 import {
   buildPersonalizedRecommendations,
-  fetchAudiusTrending,
   fetchSyncedLyrics,
   parseLrcLines,
   rankAndFilterSearchTracks,
@@ -172,19 +171,12 @@ async function startServer() {
     res.json({status: 'ok', musicDir: MUSIC_DIR, scannedAt: getLastScannedAt()});
   });
 
-  // 1. Discover free open-source music (Audius + Internet Archive lossless)
-  app.get('/api/discover', async (req, res) => {
-    const genre = typeof req.query.genre === 'string' ? req.query.genre : undefined;
-    const [audiusTracks, archiveTracks] = await Promise.all([
-      fetchAudiusTrending(genre, 18),
-      genre && genre !== '全部' && genre !== 'All'
-        ? searchArchiveLossless(genre, 4)
-        : searchArchiveLossless('ambient piano jazz', 4),
-    ]);
+  // 1. Discover user's personal cloud library (no unsolicited default English catalog tracks)
+  app.get('/api/discover', async (_req, res) => {
     const serverTracks = getServerLibraryTracks();
     res.json({
-      audius: audiusTracks,
-      archive: archiveTracks,
+      audius: [],
+      archive: [],
       server: serverTracks,
     });
   });
@@ -1056,17 +1048,8 @@ async function startServer() {
 
   app.get('/api/recommendations', async (_req, res) => {
     const db = loadDb();
-    const topGenre = Object.entries(db.profile.genreWeights).sort((a, b) => b[1] - a[1])[0]?.[0];
-    const [audiusPool, trendingPool] = await Promise.all([
-      topGenre ? searchAudiusTracks(topGenre, 12) : Promise.resolve([]),
-      fetchAudiusTrending(undefined, 14),
-    ]);
     const serverPool = getServerLibraryTracks();
-    const dedup = new Map<string, Track>();
-    for (const t of [...serverPool, ...audiusPool, ...trendingPool]) {
-      if (!dedup.has(t.id)) dedup.set(t.id, t);
-    }
-    const recommendations = buildPersonalizedRecommendations(db.profile, Array.from(dedup.values()), 12);
+    const recommendations = buildPersonalizedRecommendations(db.profile, serverPool, 12);
     res.json({recommendations, profile: db.profile});
   });
 

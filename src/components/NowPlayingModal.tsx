@@ -149,40 +149,90 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = ({
     }
   }, [track?.id]);
 
-  // 实时频谱可视化（跟随主题主色）
+  // 实时频谱可视化（DPR 适配 + 主题渐变）
   useEffect(() => {
     if (!open) return;
     let rafId = 0;
-    const primary =
-      typeof window !== 'undefined'
-        ? getComputedStyle(document.documentElement).getPropertyValue('--vp-primary').trim() || '#7c3aed'
-        : '#7c3aed';
+    const barCount = 36;
+    const smoothed = new Float32Array(barCount).fill(0.08);
 
-    const render = () => {
+    const readBarPalette = () => {
+      if (typeof window === 'undefined') return {primary: '#7c3aed', accent: '#22c7a7'};
+      const styles = getComputedStyle(document.documentElement);
+      return {
+        primary: styles.getPropertyValue('--vp-primary').trim() || '#7c3aed',
+        accent:
+          styles.getPropertyValue('--accent-dynamic').trim() ||
+          styles.getPropertyValue('--vp-accent').trim() ||
+          '#22c7a7',
+      };
+    };
+
+    let palette = readBarPalette();
+    const observer =
+      typeof MutationObserver !== 'undefined'
+        ? new MutationObserver(() => {
+            palette = readBarPalette();
+          })
+        : null;
+    observer?.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme', 'style'],
+    });
+
+    const render = (ts: number) => {
       const canvas = canvasRef.current;
       if (canvas) {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const cssW = canvas.clientWidth || 320;
+        const cssH = canvas.clientHeight || 36;
+        const targetW = Math.floor(cssW * dpr);
+        const targetH = Math.floor(cssH * dpr);
+        if (canvas.width !== targetW || canvas.height !== targetH) {
+          canvas.width = targetW;
+          canvas.height = targetH;
+        }
+
         const ctx = canvas.getContext('2d');
         if (ctx) {
-          const width = canvas.width;
-          const height = canvas.height;
-          ctx.clearRect(0, 0, width, height);
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          ctx.clearRect(0, 0, cssW, cssH);
 
           const data = audioEngine.getFrequencyData();
-          const barCount = 36;
+          let sum = 0;
+          if (data) {
+            for (let i = 0; i < Math.min(barCount, data.length); i++) sum += data[i];
+          }
+          const hasLiveSignal = isPlaying && sum > 0;
+          const nowSec = ts * 0.001;
+
           const gap = 3;
-          const barWidth = (width - gap * (barCount - 1)) / barCount;
+          const barWidth = Math.max(2, (cssW - gap * (barCount - 1)) / barCount);
+          const grad = ctx.createLinearGradient(0, 0, cssW, 0);
+          grad.addColorStop(0, palette.primary);
+          grad.addColorStop(1, palette.accent);
+          ctx.fillStyle = grad;
 
           for (let i = 0; i < barCount; i++) {
-            const rawVal = data ? data[i] || 0 : 0;
-            const norm = isPlaying ? Math.max(0.08, rawVal / 255) : 0.08;
-            const barH = Math.max(3, norm * height);
+            let target = 0.08;
+            if (hasLiveSignal && data) {
+              target = Math.max(0.08, (data[i % data.length] || 0) / 255);
+            } else if (isPlaying) {
+              target =
+                0.14 +
+                0.45 *
+                  Math.abs(Math.sin(nowSec * 3.4 + i * 0.35)) *
+                  Math.abs(Math.cos(nowSec * 1.8 - i * 0.17));
+            }
+            smoothed[i] += (target - smoothed[i]) * (isPlaying ? 0.28 : 0.1);
+            const norm = smoothed[i];
+            const barH = Math.max(3, norm * cssH);
             const x = i * (barWidth + gap);
-            const y = height - barH;
+            const y = cssH - barH;
 
-            ctx.fillStyle = primary;
-            ctx.globalAlpha = isPlaying ? 0.3 + norm * 0.65 : 0.18;
+            ctx.globalAlpha = isPlaying ? 0.36 + norm * 0.6 : 0.2;
             ctx.beginPath();
-            ctx.roundRect(x, y, barWidth, barH, 2);
+            ctx.roundRect(x, y, barWidth, barH, 2.5);
             ctx.fill();
           }
           ctx.globalAlpha = 1;
@@ -192,7 +242,10 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = ({
     };
 
     rafId = requestAnimationFrame(render);
-    return () => cancelAnimationFrame(rafId);
+    return () => {
+      cancelAnimationFrame(rafId);
+      observer?.disconnect();
+    };
   }, [open, isPlaying]);
 
   const activeLineIndex = useMemo(() => {
@@ -414,7 +467,7 @@ export const NowPlayingModal: React.FC<NowPlayingModalProps> = ({
               </button>
             </div>
 
-            <canvas ref={canvasRef} width={320} height={32} className="w-full h-8 opacity-80" />
+            <canvas ref={canvasRef} className="w-full h-9 opacity-90" />
           </div>
         </div>
 

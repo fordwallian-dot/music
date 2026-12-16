@@ -140,7 +140,6 @@ export default function App() {
   const [rightDockTab, setRightDockTab] = useState<'now' | 'queue'>('now');
 
   // Catalog & Data
-  const [audiusTracks, setAudiusTracks] = useState<Track[]>([]);
   const [serverTracks, setServerTracks] = useState<Track[]>([]);
   const [localRecords, setLocalRecords] = useState<OfflineTrackRecord[]>([]);
   const [offlineRecords, setOfflineRecords] = useState<OfflineTrackRecord[]>([]);
@@ -529,10 +528,8 @@ export default function App() {
       const res = await fetch(`/api/discover${params}`);
       if (res.ok) {
         const data = (await res.json()) as {
-          audius: Track[];
           server: Track[];
         };
-        setAudiusTracks(data.audius || []);
         setServerTracks(data.server || []);
       } else {
         setDiscoverError(true);
@@ -1163,21 +1160,38 @@ export default function App() {
     };
   }, [currentTrack, handleNext, handlePrev, reportListenEvent, showToast, sleepTimerMode]);
 
+  const getDefaultPlaybackSource = useCallback(() => {
+    if (serverTracks.length > 0) {
+      return {pool: serverTracks, label: '云服务器曲库'};
+    }
+    if (localTracks.length > 0) {
+      return {pool: localTracks, label: '本机曲库'};
+    }
+    if (offlineTracks.length > 0) {
+      return {pool: offlineTracks, label: '离线缓存'};
+    }
+    const playlistTracks = playlists.flatMap((p) => p.tracksSnapshot || []);
+    if (playlistTracks.length > 0) {
+      return {pool: playlistTracks, label: '我的歌单'};
+    }
+    if (recommendations.length > 0) {
+      return {pool: recommendations, label: '每日推荐'};
+    }
+    return null;
+  }, [localTracks, offlineTracks, playlists, recommendations, serverTracks]);
+
+  const handleQuickPlayDefault = useCallback(async () => {
+    const target = getDefaultPlaybackSource();
+    if (!target || !target.pool[0]) {
+      showToast('当前曲库暂无可播放歌曲，请先导入歌单或通过心愿单抓歌');
+      return;
+    }
+    await playTrack(target.pool[0], target.pool, target.label);
+  }, [getDefaultPlaybackSource, playTrack, showToast]);
+
   const togglePlayPause = useCallback(async () => {
     if (!currentTrack) {
-      const first =
-        recommendations[0] ||
-        serverTracks[0] ||
-        audiusTracks[0] ||
-        localTracks[0] ||
-        offlineTracks[0];
-      const pool =
-        recommendations.length > 0
-          ? recommendations
-          : serverTracks.length > 0
-            ? serverTracks
-            : audiusTracks;
-      if (first) await playTrack(first, pool);
+      await handleQuickPlayDefault();
       return;
     }
     if (isPlaying) {
@@ -1189,16 +1203,7 @@ export default function App() {
         setPlaybackError('无法继续播放，请检查音频源或网络');
       }
     }
-  }, [
-    audiusTracks,
-    currentTrack,
-    isPlaying,
-    localTracks,
-    offlineTracks,
-    playTrack,
-    recommendations,
-    serverTracks,
-  ]);
+  }, [currentTrack, handleQuickPlayDefault, isPlaying]);
 
   const handleToggleLike = useCallback(
     async (track: Track) => {
@@ -2082,7 +2087,7 @@ export default function App() {
 
   const bannerSlides = useMemo<BannerSlide[]>(() => {
     const slides: BannerSlide[] = [];
-    const fallbackPool = recommendations.length > 0 ? recommendations : serverTracks;
+    const defaultSource = getDefaultPlaybackSource();
 
     slides.push({
       id: 'welcome',
@@ -2093,7 +2098,11 @@ export default function App() {
       cover: heroVinyl,
       cta: '立即播放',
       onPlay: () => {
-        if (fallbackPool[0]) void playTrack(fallbackPool[0], fallbackPool, '每日推荐');
+        if (defaultSource?.pool[0]) {
+          void playTrack(defaultSource.pool[0], defaultSource.pool, defaultSource.label);
+        } else {
+          showToast('当前曲库暂无可播放歌曲，请先导入歌单或通过心愿单抓歌');
+        }
       },
     });
 
@@ -2134,7 +2143,14 @@ export default function App() {
     }
 
     return slides;
-  }, [playlists, playTrack, recommendations, serverTracks, shelfRecommendations]);
+  }, [
+    getDefaultPlaybackSource,
+    playlists,
+    playTrack,
+    recommendations,
+    shelfRecommendations,
+    showToast,
+  ]);
 
   const activeBannerIdx = bannerSlides.length > 0 ? bannerIdx % bannerSlides.length : 0;
 
@@ -2727,6 +2743,9 @@ export default function App() {
                 currentTrack={currentTrack}
                 isPlaying={isPlaying}
                 onPlayTrack={(t, list, label) => void playTrack(t, list, label)}
+                onQuickPlay={() => void handleQuickPlayDefault()}
+                onRemoveServerTrack={handleRequestDeleteLibraryTrack}
+                onBatchRemoveServerTracks={handleRequestBatchDeleteLibraryTracks}
                 renderTrackTableHeader={renderTrackTableHeader}
                 renderTrackList={renderTrackList}
               />
@@ -2763,6 +2782,7 @@ export default function App() {
                   setNetSearchMessage(null);
                   setNetSearchError(null);
                 }}
+                onRemoveTrack={handleRequestDeleteLibraryTrack}
                 renderTrackTableHeader={renderTrackTableHeader}
                 renderTrackList={renderTrackList}
               />

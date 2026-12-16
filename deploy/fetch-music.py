@@ -52,9 +52,9 @@ os.environ.setdefault("TQDM_DISABLE", "1")
 
 AUDIO_EXTS = (".flac", ".mp3", ".m4a", ".wav", ".ape", ".ogg", ".aac", ".wv", ".tta", ".dsf", ".dff")
 LOSSLESS_EXTS = {"flac", "wav", "alac", "ape", "wv", "tta", "dsf", "dff"}
-# Kuwo 对已下架的歌会返回「小样」「片段」这类十几 KB 的文件（实测 17KB），
-# 它们能通过关键词匹配但根本没法听，必须在下单前后各拦一道。
-MIN_AUDIO_BYTES = 300 * 1024
+MIN_AUDIO_BYTES = 500 * 1024
+MIN_DURATION_SEC = 90
+MAX_DURATION_SEC = 600
 # 各家的私有加密格式：ffmpeg 解不了，下下来也放不出声，直接排除
 # （实测踩过：搜「两只蝴蝶 庞龙」排第一的是「胜哥爱听歌 - 庞龙《两只蝴蝶》」的 .mgg）
 UNSUPPORTED_EXTS = {
@@ -123,16 +123,36 @@ PLATFORM_PREFIX = {
 # 这几个平台在机房 IP 上必须带 cookie，没有就干脆别试（试了也只是浪费时间 + 选到无关结果）
 COOKIE_REQUIRED = {"youtube", "yt", "bilibili", "b站"}
 
-# 同名歌曲里常见的非原版特征词，排序时降权，避免下到伴奏/DJ/翻唱版
+# 同名歌曲里常见的非原版特征词，排序时降权
 BAD_WORDS = (
     "伴奏", "remix", "dj", "翻唱", "翻自", "cover", "片段", "铃声",
     "现场", "live", "纯音乐", "治愈版", "钢琴版", "吉他版",
     "加速", "慢速", "男声版", "女声版", "0.8x", "1.2x", "beat",
 )
 
-# 这些不是"差一点的版本"，而是"根本不是原曲"，直接排除而不是降权。
-# 只在候选全部沦陷时才会显得可惜 —— 但塞个伴奏进曲库更糟。
-HARD_REJECT_WORDS = ("伴奏", "纯音乐", "instrumental", "karaoke", "ktv", "片段", "铃声", "小样")
+# 硬拦截词：非原唱/短视频原声/伴奏/翻唱/DJ/串烧/Live 一律排除（除非关键词本身明确要求）
+HARD_REJECT_WORDS = (
+    "创作的原声", "抖音原声", "快手原声", "视频原声", "网友原声",
+    "伴奏", "纯音乐", "消音", "无人声", "人声消除", "ktv版", "karaoke", "instrumental",
+    "钢琴版", "吉他版", "古筝版", "笛子版", "二胡版", "小提琴版", "萨克斯版", "八音盒", "轻音乐", "翻奏", "演奏版", "器乐版",
+    "翻唱", "翻自", "原唱:", "原唱：", "(原唱", "（原唱", "[原唱", "【原唱", "弹唱", "清唱", "合唱版", "ai翻唱", "ai版", "仿唱",
+    "dj版", "电音版", "夜店版", "车载版", "串烧", "mashup", "混音",
+    "0.8x", "0.85x", "0.9x", "1.1x", "1.2x", "1.25x", "1.5x", "变速", "加速", "慢速", "降调", "升调", "男声版", "女声版", "戏腔版", "鬼畜", "念白", "朗诵",
+    "演唱会", "现场版", "现场", "livehouse",
+    "独奏", "指弹", "鼓谱", "吉他谱", "钢琴谱", "简谱", "曲谱", "教学", "教程", "扒谱", "合集", "盘点",
+    "片段", "铃声", "小样", "试听", "前奏", "高潮版", "副歌", "配乐",
+)
+HARD_REJECT_WORD_REGEXES = (
+    ("dj", re.compile(r"\bdj\b", re.IGNORECASE)),
+    ("live", re.compile(r"\blive\b", re.IGNORECASE)),
+    ("cover", re.compile(r"\bcover\b", re.IGNORECASE)),
+    ("remix", re.compile(r"\bremix\b", re.IGNORECASE)),
+    ("ktv", re.compile(r"\bktv\b", re.IGNORECASE)),
+    ("beat", re.compile(r"\bbeat\b", re.IGNORECASE)),
+    ("bgm", re.compile(r"\bbgm\b", re.IGNORECASE)),
+    ("demo", re.compile(r"\bdemo\b", re.IGNORECASE)),
+)
+SHORT_REQUEST_WORDS = ("片段", "铃声", "前奏", "试听", "小样", "demo")
 
 # 从标题里清理掉的常见噪音（主要针对 YouTube 视频标题）
 TITLE_NOISE = re.compile(
@@ -209,7 +229,12 @@ def relevance_ok(c, tokens):
     if not all_hit:
         return False
     any_title = any(t in title_n for t in norm_tokens)
-    return any_title
+    if not any_title:
+        return False
+    if str(c.source or "").lower() == "kuwo":
+        if not any(t in artist_n for t in norm_tokens):
+            return False
+    return True
 
 
 def rank_score(c, tokens):
@@ -221,8 +246,8 @@ def rank_score(c, tokens):
     # 歌手完全一致优先，避免下到「五月天&李荣浩&萧敬腾&毛不易」这种拼盘版
     artist_n = norm(c.artist)
     artist_exact = 1 if len(norm_tokens) > 1 and any(artist_n == nt for nt in norm_tokens) else 0
-    # 时长合理性：正常歌曲 1~10 分钟，超出的（合集/电台）大幅降权
-    dur_ok = 1 if (c.duration and 60 <= c.duration <= 600) else 0
+    # 时长合理性：完整歌曲 1.5~10 分钟
+    dur_ok = 1 if (c.duration and MIN_DURATION_SEC <= c.duration <= MAX_DURATION_SEC) else 0
     return (
         exact,
         clean,
@@ -1066,41 +1091,45 @@ def main():
             return 3
 
         tokens = tokenize(keyword)
-        # 先剔掉「伴奏 / 片段 / 纯音乐」这类根本不是原曲的结果。
-        # 它们能通过相关性检查（歌名歌手都对），一旦原版下架就会顶上来。
         low_kw = keyword.lower()
+        allow_short = any(w in low_kw for w in SHORT_REQUEST_WORDS)
         kept = []
         for c in candidates:
             hay = ("%s %s" % (c.title, c.artist)).lower()
-            bad = [w for w in HARD_REJECT_WORDS if w in hay and w not in low_kw]
-            if bad:
-                print("[fetch] 排除非原曲候选: %s - %s（含「%s」）" % (c.artist, c.title, bad[0]))
+            if (c.artist.strip().startswith("@") or c.title.strip().startswith("@")) and "@" not in keyword:
+                print("[fetch] 排除短视频原声账号: %s - %s" % (c.artist, c.title))
                 continue
+            bad = [w for w in HARD_REJECT_WORDS if w in hay and w not in low_kw]
+            if not bad:
+                bad = [lbl for lbl, pat in HARD_REJECT_WORD_REGEXES if pat.search(hay) and not pat.search(low_kw)]
+            if bad:
+                print("[fetch] 排除非原唱候选: %s - %s（含「%s」）" % (c.artist, c.title, bad[0]))
+                continue
+            if c.title.count("+") >= 2 and "+" not in keyword:
+                print("[fetch] 排除多首串烧: %s - %s" % (c.artist, c.title))
+                continue
+            if not allow_short and c.duration:
+                if c.duration < MIN_DURATION_SEC:
+                    print("[fetch] 排除过短片段 (%ds): %s - %s" % (c.duration, c.artist, c.title))
+                    continue
+                if c.duration > MAX_DURATION_SEC:
+                    print("[fetch] 排除超长合集 (%ds): %s - %s" % (c.duration, c.artist, c.title))
+                    continue
             kept.append(c)
-        # 仅在有剩余时过滤；若仅预览全部都是 live/伴奏，避免误杀
-        if kept or not args.list:
-            candidates = kept
+        candidates = kept
 
         matched = [c for c in candidates if relevance_ok(c, tokens)]
         if not matched:
-            if args.list and candidates:
-                # 预览模式下放宽：至少命中任一关键词即展示，方便用户判断搜错原因
-                norm_tokens = [norm(t) for t in tokens if norm(t)]
-                matched = [
-                    c for c in candidates
-                    if any(nt in norm(c.title + " " + c.artist) for nt in norm_tokens)
-                ]
-            if not matched:
-                print("[fetch] 候选都跟关键词对不上，已放弃（宁可缺歌也不下错歌）: %s" % keyword,
-                      file=sys.stderr)
-                for c in candidates[:3]:
-                    print("         疑似无关结果: %s - %s" % (c.artist, c.title), file=sys.stderr)
-                return 5
+            print("[fetch] 未找到符合完整原唱标准的候选（≥90秒、非翻唱/DJ/伴奏/片段）: %s" % keyword,
+                  file=sys.stderr)
+            for c in candidates[:3]:
+                print("         已跳过候选: %s - %s" % (c.artist, c.title), file=sys.stderr)
+            return 5
         candidates = matched
         candidates.sort(key=lambda c: rank_score(c, tokens), reverse=True)
 
         if args.list:
-            print("\n候选（按匹配度/时长/无损/大小排序）：")
+            print("\n候选（按完整原唱匹配度/时长/无损/大小排序）：")
             for idx, c in enumerate(candidates[: max(1, args.number)]):
                 dur = "%ds" % c.duration if c.duration else "-"
                 size = "%.1fMB" % (c.size / 1048576.0) if c.size else "-"
@@ -1120,17 +1149,33 @@ def main():
         else:
             target, lrc, cover = download_ytdlp(best, outdir, want_mp3, args.bitrate, cookies, work_dir)
 
-        # 有些音源给的 file_size 是 0（不可信），所以落盘后再量一次。
-        # 小于 300KB 的一定是小样/片段/错误页面，宁可失败也别塞进曲库。
         got = os.path.getsize(target)
-        if got < MIN_AUDIO_BYTES:
-            for path in (target, lrc, cover):
+        if got < MIN_AUDIO_BYTES and not allow_short:
+            for p in (target, lrc, cover):
                 try:
-                    if path and os.path.exists(path):
-                        os.remove(path)
+                    if p and os.path.exists(p):
+                        os.remove(p)
                 except OSError:
                     pass
-            raise RuntimeError("下载产物只有 %d 字节，疑似小样/片段，已丢弃" % got)
+            raise RuntimeError("下载产物只有 %d 字节（低于 500KB 原唱标准），疑似试听片段，已丢弃" % got)
+        if not allow_short and shutil.which("ffprobe"):
+            try:
+                probe = subprocess.run(
+                    ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                     "-of", "default=noprint_wrappers=1:nokey=1", target],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10,
+                )
+                actual_dur = float((probe.stdout or b"").decode("utf-8", "ignore").strip() or "0")
+                if 0 < actual_dur < MIN_DURATION_SEC:
+                    for p in (target, lrc, cover):
+                        try:
+                            if p and os.path.exists(p):
+                                os.remove(p)
+                        except OSError:
+                            pass
+                    raise RuntimeError("音频实际时长仅 %ds（低于 90 秒原唱标准，疑似试听片段），已丢弃" % int(actual_dur))
+            except ValueError:
+                pass
 
         manifest[keyword] = {
             "file": os.path.basename(target),
