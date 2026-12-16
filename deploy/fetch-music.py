@@ -65,7 +65,19 @@ SEPARATORS = set(";,，、|*/\\ \t")
 MANIFEST_NAME = ".fetch-manifest.json"
 ILLEGAL_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
-DEFAULT_COOKIE_PATH = "/opt/vinypulse/deploy/cookies"
+def _default_cookie_path():
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for p in (
+        os.path.join(repo_root, "data", "cookies"),
+        "/opt/vinypulse/deploy/cookies",
+        os.path.join(repo_root, "deploy", "cookies"),
+    ):
+        if os.path.isdir(p) and glob.glob(os.path.join(p, "*.txt")):
+            return p
+    return "/opt/vinypulse/deploy/cookies"
+
+
+DEFAULT_COOKIE_PATH = _default_cookie_path()
 
 
 def find_ytdlp():
@@ -802,7 +814,7 @@ def download_ytdlp(cand, outdir, want_mp3, bitrate, cookies, tmpdir):
     stem = os.path.join(tmpdir, "audio")
     args = [
         "--no-playlist", "--no-warnings", "--ignore-errors", "--retries", "3",
-        "--socket-timeout", "30",
+        "--concurrent-fragments", "4", "--socket-timeout", "20",
         "--embed-metadata", "--write-thumbnail", "--convert-thumbnails", "jpg",
         "-o", stem + ".%(ext)s",
     ]
@@ -1027,8 +1039,8 @@ def main():
 
         if not candidates and args.engine in ("auto", "musicdl"):
             try:
-                req_to = 6 if args.list else 12
-                wall_to = 9 if args.list else 18
+                req_to = 5 if args.list else 8
+                wall_to = 7 if args.list else 12
                 sz = 4 if args.list else 5
                 client, candidates = search_musicdl(
                     keyword, sources, work_dir,
@@ -1044,7 +1056,7 @@ def main():
             if platforms:
                 if args.engine == "auto":
                     print("[fetch] musicdl 无结果，回落到 yt-dlp（%s）" % ",".join(platforms))
-                yt_timeout = 12 if args.list else 30
+                yt_timeout = 10 if args.list else 20
                 candidates += search_ytdlp(keyword, platforms, args.number, cookies, timeout=yt_timeout)
 
         if not candidates:

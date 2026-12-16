@@ -5,11 +5,15 @@ import {
   Download,
   FolderPlus,
   Globe,
+  KeyRound,
   Link2,
   ListMusic,
   Loader2,
+  LogOut,
   Plus,
+  RefreshCw,
   Search,
+  UserCheck,
   X,
 } from 'lucide-react';
 import type {
@@ -22,11 +26,35 @@ import type {
   Track,
 } from '../types/music';
 import {CoverArt} from './CoverArt';
+import {GoogleSignInButton} from './GoogleSignInButton';
+
+interface YouTubePrivatePlaylistItem {
+  id: string;
+  title: string;
+  description: string;
+  itemCount: number;
+  privacyStatus: 'private' | 'unlisted' | 'public';
+  coverUrl?: string;
+  isLikesPlaylist?: boolean;
+}
+
+interface GoogleUserLite {
+  displayName: string | null;
+  email: string | null;
+  photoURL: string | null;
+}
 
 interface ExternalPlaylistImportModalProps {
   open: boolean;
+  initialMode?: 'search' | 'link' | 'youtube';
   categories: string[];
   serverTracks: Track[];
+  googleUser?: GoogleUserLite | null;
+  googleAccessToken?: string | null;
+  onGoogleSignIn?: (
+    forceSelectAccount?: boolean
+  ) => Promise<{accessToken: string | null; cancelled?: boolean; error?: string}>;
+  onGoogleSignOut?: () => Promise<void>;
   onClose: () => void;
   onImported: (result: {
     playlist: Playlist;
@@ -36,6 +64,7 @@ interface ExternalPlaylistImportModalProps {
     startFetch: boolean;
   }) => Promise<void> | void;
   onAddCategory: (name: string) => Promise<string[]>;
+  onOpenPlatformAccounts?: (platform?: 'bilibili' | 'youtube') => void;
   onToast?: (msg: string) => void;
 }
 
@@ -60,14 +89,20 @@ function normText(s: string): string {
 
 export const ExternalPlaylistImportModal: React.FC<ExternalPlaylistImportModalProps> = ({
   open,
+  initialMode = 'search',
   categories,
   serverTracks,
+  googleUser,
+  googleAccessToken,
+  onGoogleSignIn,
+  onGoogleSignOut,
   onClose,
   onImported,
   onAddCategory,
+  onOpenPlatformAccounts,
   onToast,
 }) => {
-  const [mode, setMode] = useState<'search' | 'link'>('search');
+  const [mode, setMode] = useState<'search' | 'link' | 'youtube'>(initialMode);
 
   // Search state
   const [searchQuery, setSearchQuery] = useState('');
@@ -92,6 +127,13 @@ export const ExternalPlaylistImportModal: React.FC<ExternalPlaylistImportModalPr
   const [parsing, setParsing] = useState(false);
   const [parseError, setParseError] = useState<string | null>(null);
 
+  // YouTube Private Playlists (Google OAuth) state
+  const [ytAuthLoading, setYtAuthLoading] = useState(false);
+  const [ytLoadingList, setYtLoadingList] = useState(false);
+  const [ytChannelTitle, setYtChannelTitle] = useState('');
+  const [ytPlaylists, setYtPlaylists] = useState<YouTubePrivatePlaylistItem[]>([]);
+  const [ytError, setYtError] = useState<{message: string; code?: string} | null>(null);
+
   // Preview & categorize state
   const [detail, setDetail] = useState<ExternalPlaylistDetail | null>(null);
   const [editedName, setEditedName] = useState('');
@@ -101,6 +143,12 @@ export const ExternalPlaylistImportModal: React.FC<ExternalPlaylistImportModalPr
   const [addingCategory, setAddingCategory] = useState(false);
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
   const [importing, setImporting] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setMode(initialMode);
+    }
+  }, [open, initialMode]);
 
   useEffect(() => {
     if (!open) return;
@@ -192,7 +240,109 @@ export const ExternalPlaylistImportModal: React.FC<ExternalPlaylistImportModalPr
     return {selectedCount, alreadyInLib};
   }, [detail, matchedTitleSet, selectedKeys]);
 
+  const loadMyYouTubePlaylists = async (tokenOverride?: string) => {
+    const token = tokenOverride || googleAccessToken;
+    if (!token || ytLoadingList) return;
+    setYtLoadingList(true);
+    setYtError(null);
+    try {
+      const res = await fetch('/api/youtube/my-playlists', {
+        headers: {Authorization: `Bearer ${token}`},
+      });
+      const data = (await res.json()) as {
+        channelTitle?: string;
+        playlists?: YouTubePrivatePlaylistItem[];
+        error?: string;
+        code?: string;
+      };
+      if (!res.ok) {
+        setYtError({
+          message: data.error || '读取 YouTube 私人歌单失败',
+          code: data.code || (res.status === 401 ? 'UNAUTHORIZED' : undefined),
+        });
+        return;
+      }
+      setYtChannelTitle(data.channelTitle || '');
+      setYtPlaylists(Array.isArray(data.playlists) ? data.playlists : []);
+    } catch (err) {
+      setYtError({message: err instanceof Error ? err.message : '读取 YouTube 歌单请求失败'});
+    } finally {
+      setYtLoadingList(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!open || mode !== 'youtube' || detail) return;
+    if (googleUser && googleAccessToken) {
+      void loadMyYouTubePlaylists(googleAccessToken);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, mode, googleAccessToken, Boolean(googleUser)]);
+
   if (!open) return null;
+
+  const handleConnectGoogle = async (forceSelect = true) => {
+    if (!onGoogleSignIn || ytAuthLoading) return;
+    setYtAuthLoading(true);
+    setYtError(null);
+    try {
+      const result = await onGoogleSignIn(forceSelect);
+      if (result.accessToken) {
+        await loadMyYouTubePlaylists(result.accessToken);
+      } else if (result.cancelled) {
+        setYtError({
+          code: 'CANCELLED',
+          message: '已取消 Google 登录；若未主动关闭窗口，请检查浏览器是否拦截弹窗后重试。',
+        });
+      } else if (result.error) {
+        setYtError({
+          message: result.error,
+        });
+      }
+    } catch (err) {
+      setYtError({
+        message: err instanceof Error ? err.message : 'Google 账号登录未完成',
+      });
+    } finally {
+      setYtAuthLoading(false);
+    }
+  };
+
+  const handleSelectYouTubePlaylist = async (pl: YouTubePrivatePlaylistItem) => {
+    if (!googleAccessToken || parsing) return;
+    setParsing(true);
+    setParseError(null);
+    setYtError(null);
+    try {
+      const res = await fetch(
+        `/api/youtube/playlist-items?playlistId=${encodeURIComponent(pl.id)}`,
+        {
+          headers: {Authorization: `Bearer ${googleAccessToken}`},
+        }
+      );
+      const data = (await res.json()) as {
+        detail?: ExternalPlaylistDetail;
+        error?: string;
+        code?: string;
+      };
+      if (!res.ok || !data.detail) {
+        if (res.status === 401 || data.code === 'UNAUTHORIZED') {
+          setYtError({
+            message: data.error || 'Google 授权已过期，请点击重新登录',
+            code: 'UNAUTHORIZED',
+          });
+        } else {
+          setParseError(data.error || '读取该 YouTube 歌单曲目失败');
+        }
+        return;
+      }
+      loadDetailIntoPreview(data.detail);
+    } catch (err) {
+      setParseError(err instanceof Error ? err.message : '读取 YouTube 歌单曲目失败');
+    } finally {
+      setParsing(false);
+    }
+  };
 
   const loadDetailIntoPreview = (next: ExternalPlaylistDetail) => {
     setDetail(next);
@@ -444,7 +594,7 @@ export const ExternalPlaylistImportModal: React.FC<ExternalPlaylistImportModalPr
             <>
               {/* Mode Switcher */}
               <div
-                className="inline-flex items-center gap-1 p-1 rounded-2xl"
+                className="inline-flex flex-wrap items-center gap-1 p-1 rounded-2xl"
                 style={{background: 'var(--vp-surface-2)', border: '1px solid var(--vp-border)'}}
               >
                 <button
@@ -460,6 +610,20 @@ export const ExternalPlaylistImportModal: React.FC<ExternalPlaylistImportModalPr
                 </button>
                 <button
                   type="button"
+                  onClick={() => setMode('youtube')}
+                  className={`min-h-[36px] inline-flex items-center gap-1.5 px-3.5 rounded-xl text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                    mode === 'youtube' ? 'text-white shadow-sm' : 'vp-t2 hover:vp-t1'
+                  }`}
+                  style={mode === 'youtube' ? {background: 'var(--vp-btn-grad)'} : undefined}
+                >
+                  <UserCheck className="w-3.5 h-3.5" />
+                  <span>YouTube 私人歌单</span>
+                  {googleUser && googleAccessToken && (
+                    <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                  )}
+                </button>
+                <button
+                  type="button"
                   onClick={() => setMode('link')}
                   className={`min-h-[36px] inline-flex items-center gap-1.5 px-3.5 rounded-xl text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
                     mode === 'link' ? 'text-white shadow-sm' : 'vp-t2 hover:vp-t1'
@@ -471,7 +635,234 @@ export const ExternalPlaylistImportModal: React.FC<ExternalPlaylistImportModalPr
                 </button>
               </div>
 
-              {mode === 'search' ? (
+              {mode === 'youtube' ? (
+                <div className="space-y-4">
+                  {!googleUser || !googleAccessToken ? (
+                    <div
+                      className="rounded-2xl p-6 text-center space-y-4"
+                      style={{
+                        background: 'var(--vp-surface-2)',
+                        border: '1px solid var(--vp-border)',
+                      }}
+                    >
+                      <div className="space-y-1.5">
+                        <p className="text-base font-semibold vp-t1">
+                          使用 Google 账号同步私人 YouTube 歌单
+                        </p>
+                        <p className="text-xs vp-t2 max-w-md mx-auto leading-relaxed">
+                          点击下方登录将弹出标准 Google 授权窗口，仅申请 YouTube 歌单只读权限，不会保存您的访问令牌到本地，也不影响原有本地/B站离线播放功能。
+                        </p>
+                      </div>
+
+                      {ytError && (
+                        <div
+                          className="rounded-xl px-3.5 py-2.5 text-xs text-left max-w-md mx-auto"
+                          style={{
+                            background:
+                              ytError.code === 'CANCELLED'
+                                ? 'color-mix(in srgb, var(--vp-primary) 10%, var(--vp-surface))'
+                                : 'color-mix(in srgb, var(--vp-danger) 12%, var(--vp-surface))',
+                            color: ytError.code === 'CANCELLED' ? 'var(--vp-t2)' : 'var(--vp-danger)',
+                          }}
+                        >
+                          {ytError.message}
+                        </div>
+                      )}
+
+                      <div className="flex flex-col items-center gap-3">
+                        <GoogleSignInButton
+                          loading={ytAuthLoading}
+                          onClick={() => void handleConnectGoogle(true)}
+                          label={
+                            googleUser && !googleAccessToken
+                              ? '重新使用 Google 账号授权'
+                              : '使用 Google 账号登录并同步'
+                          }
+                        />
+                        {onOpenPlatformAccounts && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenPlatformAccounts('youtube')}
+                            className="text-[11px] vp-t2 hover:vp-pt inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <KeyRound className="w-3 h-3" />
+                            <span>管理 YouTube 下载 Cookie（用于抓歌下载音频）</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-3.5">
+                      {/* Connected Google Account Banner */}
+                      <div
+                        className="rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3"
+                        style={{
+                          background: 'color-mix(in srgb, var(--vp-primary) 8%, var(--vp-surface-2))',
+                          border: '1px solid color-mix(in srgb, var(--vp-primary) 30%, var(--vp-border))',
+                        }}
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          {googleUser.photoURL ? (
+                            <img
+                              src={googleUser.photoURL}
+                              alt={googleUser.displayName || 'Google'}
+                              className="w-10 h-10 rounded-full object-cover shrink-0"
+                            />
+                          ) : (
+                            <div
+                              className="w-10 h-10 rounded-full flex items-center justify-center text-white font-semibold shrink-0"
+                              style={{background: 'var(--vp-btn-grad)'}}
+                            >
+                              {(googleUser.displayName || googleUser.email || 'G').slice(0, 1).toUpperCase()}
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold vp-t1 truncate">
+                              {googleUser.displayName || ytChannelTitle || 'Google 用户'}
+                            </p>
+                            <p className="text-[11px] vp-t2 truncate">
+                              {googleUser.email || ytChannelTitle || '已连接 YouTube 只读授权'}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => void loadMyYouTubePlaylists()}
+                            disabled={ytLoadingList}
+                            className="vp-btn vp-btn-soft vp-btn-sm"
+                          >
+                            <RefreshCw className={`w-3.5 h-3.5 ${ytLoadingList ? 'animate-spin' : ''}`} />
+                            <span>刷新歌单</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleConnectGoogle(true)}
+                            disabled={ytAuthLoading}
+                            className="vp-btn vp-btn-outline vp-btn-sm"
+                          >
+                            切换 Google 账号
+                          </button>
+                          {onGoogleSignOut && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setYtPlaylists([]);
+                                setYtError(null);
+                                void onGoogleSignOut();
+                              }}
+                              className="vp-btn vp-btn-ghost vp-btn-sm"
+                              style={{color: 'var(--vp-danger)'}}
+                            >
+                              <LogOut className="w-3.5 h-3.5" />
+                              <span>退出</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {ytError && (
+                        <div
+                          className="rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                          style={{
+                            background: 'color-mix(in srgb, var(--vp-danger) 10%, var(--vp-surface))',
+                            border: '1px solid color-mix(in srgb, var(--vp-danger) 28%, transparent)',
+                            color: 'var(--vp-danger)',
+                          }}
+                        >
+                          <span className="flex-1 min-w-[200px]">{ytError.message}</span>
+                          {ytError.code === 'UNAUTHORIZED' ? (
+                            <GoogleSignInButton
+                              loading={ytAuthLoading}
+                              onClick={() => void handleConnectGoogle(true)}
+                              label="重新授权"
+                              className="!h-9 !px-3 !text-xs"
+                            />
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => void loadMyYouTubePlaylists()}
+                              className="vp-btn vp-btn-soft vp-btn-sm shrink-0"
+                            >
+                              重试
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      {parsing && (
+                        <div className="vp-card-flat p-5 flex items-center justify-center gap-2 text-xs vp-t2">
+                          <Loader2 className="w-4 h-4 animate-spin vp-pt" />
+                          <span>正在拉取 YouTube 歌单全部曲目...</span>
+                        </div>
+                      )}
+
+                      {ytLoadingList ? (
+                        <div className="vp-card-flat p-6 flex items-center justify-center gap-2 text-xs vp-t2">
+                          <Loader2 className="w-4 h-4 animate-spin vp-pt" />
+                          <span>正在加载您的 YouTube 私人与收藏歌单...</span>
+                        </div>
+                      ) : ytPlaylists.length > 0 ? (
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between text-xs vp-t2">
+                            <span className="font-semibold vp-t1">
+                              我的 YouTube 歌单（{ytPlaylists.length} 个）
+                            </span>
+                            <span>点击任意歌单导入曲目并自动分类抓歌</span>
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[38vh] overflow-y-auto pr-1">
+                            {ytPlaylists.map((pl) => (
+                              <button
+                                key={pl.id}
+                                type="button"
+                                disabled={parsing}
+                                onClick={() => void handleSelectYouTubePlaylist(pl)}
+                                className="flex items-center gap-3 p-2.5 rounded-2xl text-left transition-colors cursor-pointer disabled:opacity-50 hover:border-[var(--vp-primary)]"
+                                style={{
+                                  background: 'var(--vp-surface-2)',
+                                  border: '1px solid var(--vp-border)',
+                                }}
+                              >
+                                <div className="vp-cover w-14 h-14 shrink-0">
+                                  <CoverArt
+                                    src={pl.coverUrl}
+                                    alt={pl.title}
+                                    className="w-full h-full"
+                                    size="sm"
+                                  />
+                                </div>
+                                <div className="min-w-0 flex-1 space-y-1">
+                                  <div className="flex items-center gap-1.5">
+                                    <p className="text-xs sm:text-sm font-semibold vp-t1 truncate">
+                                      {pl.title}
+                                    </p>
+                                    <span className="vp-badge-sq shrink-0">
+                                      {pl.privacyStatus === 'private'
+                                        ? '私人'
+                                        : pl.privacyStatus === 'unlisted'
+                                          ? '不公开'
+                                          : '公开'}
+                                    </span>
+                                  </div>
+                                  <p className="text-[11px] vp-t2 truncate">
+                                    {pl.isLikesPlaylist
+                                      ? 'YouTube 赞过的音乐列表'
+                                      : `${pl.itemCount} 个视频/曲目`}
+                                  </p>
+                                </div>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      ) : !ytError ? (
+                        <div className="vp-card-flat p-6 text-center text-xs vp-t2">
+                          当前 Google 账号下暂无 YouTube 歌单，可先在 YouTube 创建或收藏歌单后点击刷新。
+                        </div>
+                      ) : null}
+                    </div>
+                  )}
+                </div>
+              ) : mode === 'search' ? (
                 <div className="space-y-4">
                   <div className="flex flex-col sm:flex-row gap-2">
                     <input
@@ -751,7 +1142,23 @@ export const ExternalPlaylistImportModal: React.FC<ExternalPlaylistImportModalPr
                       }}
                     />
                   </div>
-                  <div className="flex justify-end">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    {onOpenPlatformAccounts ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenPlatformAccounts(
+                            linkPlatformHint === 'youtube' ? 'youtube' : 'bilibili'
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold vp-pt hover:underline cursor-pointer"
+                      >
+                        <KeyRound className="w-3.5 h-3.5" />
+                        <span>配置 YouTube / B站账号与 Cookie</span>
+                      </button>
+                    ) : (
+                      <span />
+                    )}
                     <button
                       type="button"
                       onClick={() => void handleParseInput()}

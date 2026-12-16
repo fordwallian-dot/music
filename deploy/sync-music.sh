@@ -28,11 +28,18 @@ MUSIC_PLATFORMS="${MUSIC_PLATFORMS:-youtube,bilibili}"
 MUSIC_ENGINE="${MUSIC_ENGINE:-auto}"
 MUSIC_FORMAT="${MUSIC_FORMAT:-mp3}"
 MUSIC_BITRATE="${MUSIC_BITRATE:-192k}"
-COOKIE_PATH="${COOKIE_PATH:-/opt/vinypulse/deploy/cookies}"
-# 音源连续快速请求会被限流（实测一批 20 首里会有近半数 search 返回空），
-# 所以每首之间留间隔，失败再等等重试一次。
-SLEEP_BETWEEN="${SLEEP_BETWEEN:-4}"
-RETRY_WAIT="${RETRY_WAIT:-10}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+if [ -z "${COOKIE_PATH:-}" ]; then
+  if [ -d "${PROJECT_ROOT}/data/cookies" ] && compgen -G "${PROJECT_ROOT}/data/cookies/*.txt" >/dev/null 2>&1; then
+    COOKIE_PATH="${PROJECT_ROOT}/data/cookies"
+  else
+    COOKIE_PATH="/opt/vinypulse/deploy/cookies"
+  fi
+fi
+# 音源连续快速请求会触发限流，保留短暂间隔与快速重试即可
+SLEEP_BETWEEN="${SLEEP_BETWEEN:-1}"
+RETRY_WAIT="${RETRY_WAIT:-3}"
 
 # 同步模式：incremental（默认，只抓新增）/ all（全部重抓）
 SYNC_ALL="${SYNC_ALL:-0}"

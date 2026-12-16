@@ -56,6 +56,7 @@ interface CachedServerFile {
 }
 
 const serverFiles = new Map<string, CachedServerFile>();
+const fileMetaCache = new Map<string, {mtimeMs: number; size: number; item: CachedServerFile}>();
 
 function ensureDirs(): void {
   if (!fs.existsSync(DATA_DIR)) {
@@ -243,89 +244,152 @@ function walkAudioFiles(dir: string, visited = new Set<string>()): string[] {
 let activeScanPromise: Promise<Track[]> | null = null;
 let lastScannedAt = 0;
 
+async function parseSingleServerFile(filePath: string): Promise<CachedServerFile | null> {
+  const stat = fs.statSync(filePath);
+  if (stat.size === 0) return null;
+
+  const prev = fileMetaCache.get(filePath);
+  if (prev && prev.mtimeMs === stat.mtimeMs && prev.size === stat.size) {
+    // Also check if companion cover or lrc appeared after initial audio write
+    if (!prev.item.coverData) {
+      const ext = path.extname(filePath);
+      const fallbackTitle = path.basename(filePath, ext);
+      const companionCover = findCompanionCover(filePath, fallbackTitle);
+      if (companionCover) {
+        prev.item.coverData = companionCover.data;
+        prev.item.coverMime = companionCover.mime;
+        prev.item.track.artwork = `/api/cover/server/${prev.item.track.id}`;
+      }
+    }
+    return prev.item;
+  }
+
+  const relPath = path.relative(MUSIC_DIR, filePath);
+  const id = 'srv_' + crypto.createHash('sha1').update(relPath).digest('hex').slice(0, 14);
+  const ext = path.extname(filePath);
+  const fallbackTitle = path.basename(filePath, ext);
+
+  const meta = await parseFile(filePath, {skipCovers: false, duration: true});
+  const common = meta.common;
+  const format = meta.format;
+
+  const codec = (format.codec || ext.replace('.', '')).toUpperCase();
+  const isLossless =
+    Boolean(format.lossless) ||
+    ['FLAC', 'WAV', 'PCM', 'ALAC'].some((k) => codec.includes(k) || ext.toLowerCase().includes(k.toLowerCase()));
+
+  let coverData: Buffer | undefined;
+  let coverMime: string | undefined;
+  if (common.picture && common.picture.length > 0) {
+    const pic = common.picture[0];
+    coverData = Buffer.from(pic.data);
+    coverMime = pic.format || 'image/jpeg';
+  } else {
+    const companionCover = findCompanionCover(filePath, fallbackTitle);
+    if (companionCover) {
+      coverData = companionCover.data;
+      coverMime = companionCover.mime;
+    }
+  }
+
+  let embeddedLyrics: string | undefined;
+  if (common.lyrics && common.lyrics.length > 0) {
+    const firstLyric = common.lyrics[0] as unknown;
+    if (typeof firstLyric === 'string') {
+      embeddedLyrics = firstLyric;
+    } else if (firstLyric && typeof firstLyric === 'object' && 'text' in firstLyric) {
+      embeddedLyrics = String((firstLyric as {text?: string}).text || '');
+    }
+  }
+  if (!embeddedLyrics) {
+    const companionLrc = path.join(path.dirname(filePath), `${fallbackTitle}.lrc`);
+    if (fs.existsSync(companionLrc)) {
+      embeddedLyrics = fs.readFileSync(companionLrc, 'utf-8');
+    }
+  }
+
+  // Fallback title/artist parsing from "Artist - Title" filename when tags are missing
+  let parsedArtist = common.artist || common.albumArtist || '';
+  let parsedTitle = common.title || '';
+  if (!parsedTitle) {
+    const dashIdx = fallbackTitle.indexOf(' - ');
+    if (dashIdx > 0) {
+      if (!parsedArtist) parsedArtist = fallbackTitle.slice(0, dashIdx).trim();
+      parsedTitle = fallbackTitle.slice(dashIdx + 3).trim();
+    } else {
+      parsedTitle = fallbackTitle;
+    }
+  }
+
+  const track: Track = {
+    id,
+    source: 'server',
+    sourceId: relPath,
+    title: parsedTitle || fallbackTitle,
+    artist: parsedArtist || '未知艺术家',
+    album: common.album || '个人云端曲库',
+    duration: Math.round(format.duration || 0),
+    genre: (common.genres && common.genres[0]) || 'Hi-Fi 无损',
+    artwork: coverData ? `/api/cover/server/${id}` : undefined,
+    streamUrl: `/api/stream/server/${id}`,
+    format: ext.replace('.', '').toUpperCase() || codec,
+    sampleRate: format.sampleRate,
+    bitsPerSample: format.bitsPerSample,
+    bitrate: format.bitrate ? Math.round(format.bitrate) : undefined,
+    lossless: isLossless,
+    fileSize: stat.size,
+    embeddedLyrics,
+    addedAt: stat.mtimeMs,
+  };
+
+  const cachedItem: CachedServerFile = {
+    track,
+    filePath,
+    mimeType: getMimeType(ext),
+    coverData,
+    coverMime,
+  };
+  fileMetaCache.set(filePath, {mtimeMs: stat.mtimeMs, size: stat.size, item: cachedItem});
+  return cachedItem;
+}
+
+export async function indexSingleServerFile(filePath: string): Promise<Track | null> {
+  try {
+    ensureDirs();
+    const resolved = path.resolve(filePath);
+    if (!resolved.startsWith(MUSIC_DIR + path.sep) || !fs.existsSync(resolved)) {
+      return null;
+    }
+    const item = await parseSingleServerFile(resolved);
+    if (!item) return null;
+    serverFiles.set(item.track.id, item);
+    lastScannedAt = Date.now();
+    const categories = loadDb().trackCategories || {};
+    const cat = categories[item.track.id];
+    return cat ? {...item.track, category: cat} : item.track;
+  } catch {
+    return null;
+  }
+}
+
 async function performScanServerLibrary(): Promise<Track[]> {
   ensureDirs();
   const files = walkAudioFiles(MUSIC_DIR);
   const nextMap = new Map<string, CachedServerFile>();
-  const tracks: Track[] = [];
+  const activePaths = new Set(files);
+
+  for (const cachedPath of fileMetaCache.keys()) {
+    if (!activePaths.has(cachedPath)) {
+      fileMetaCache.delete(cachedPath);
+    }
+  }
 
   for (const filePath of files) {
     try {
-      const stat = fs.statSync(filePath);
-      if (stat.size === 0) continue;
-      const relPath = path.relative(MUSIC_DIR, filePath);
-      const id = 'srv_' + crypto.createHash('sha1').update(relPath).digest('hex').slice(0, 14);
-      const ext = path.extname(filePath);
-      const fallbackTitle = path.basename(filePath, ext);
-
-      const meta = await parseFile(filePath, {skipCovers: false, duration: true});
-      const common = meta.common;
-      const format = meta.format;
-
-      const codec = (format.codec || ext.replace('.', '')).toUpperCase();
-      const isLossless =
-        Boolean(format.lossless) ||
-        ['FLAC', 'WAV', 'PCM', 'ALAC'].some((k) => codec.includes(k) || ext.toLowerCase().includes(k.toLowerCase()));
-
-      let coverData: Buffer | undefined;
-      let coverMime: string | undefined;
-      if (common.picture && common.picture.length > 0) {
-        const pic = common.picture[0];
-        coverData = Buffer.from(pic.data);
-        coverMime = pic.format || 'image/jpeg';
-      } else {
-        const companionCover = findCompanionCover(filePath, fallbackTitle);
-        if (companionCover) {
-          coverData = companionCover.data;
-          coverMime = companionCover.mime;
-        }
+      const cachedItem = await parseSingleServerFile(filePath);
+      if (cachedItem) {
+        nextMap.set(cachedItem.track.id, cachedItem);
       }
-
-      let embeddedLyrics: string | undefined;
-      if (common.lyrics && common.lyrics.length > 0) {
-        const firstLyric = common.lyrics[0] as unknown;
-        if (typeof firstLyric === 'string') {
-          embeddedLyrics = firstLyric;
-        } else if (firstLyric && typeof firstLyric === 'object' && 'text' in firstLyric) {
-          embeddedLyrics = String((firstLyric as {text?: string}).text || '');
-        }
-      }
-      if (!embeddedLyrics) {
-        const companionLrc = path.join(path.dirname(filePath), `${fallbackTitle}.lrc`);
-        if (fs.existsSync(companionLrc)) {
-          embeddedLyrics = fs.readFileSync(companionLrc, 'utf-8');
-        }
-      }
-
-      const track: Track = {
-        id,
-        source: 'server',
-        sourceId: relPath,
-        title: common.title || fallbackTitle,
-        artist: common.artist || common.albumArtist || '未知艺术家',
-        album: common.album || '个人云端曲库',
-        duration: Math.round(format.duration || 0),
-        genre: (common.genres && common.genres[0]) || 'Hi-Fi 无损',
-        artwork: coverData ? `/api/cover/server/${id}` : undefined,
-        streamUrl: `/api/stream/server/${id}`,
-        format: ext.replace('.', '').toUpperCase() || codec,
-        sampleRate: format.sampleRate,
-        bitsPerSample: format.bitsPerSample,
-        bitrate: format.bitrate ? Math.round(format.bitrate) : undefined,
-        lossless: isLossless,
-        fileSize: stat.size,
-        embeddedLyrics,
-        addedAt: stat.mtimeMs,
-      };
-
-      nextMap.set(id, {
-        track,
-        filePath,
-        mimeType: getMimeType(ext),
-        coverData,
-        coverMime,
-      });
-      tracks.push(track);
     } catch {
       // Skip unreadable or partially written audio file
     }
@@ -481,7 +545,7 @@ function normalizeMatchText(raw: string): string {
     .replace(/[\s\-_·・,，.。()（）\[\]【】'"!！?？&/+、]/g, '');
 }
 
-function readFetchManifest(): Record<string, {file?: string; title?: string; artist?: string}> {
+export function readFetchManifest(): Record<string, {file?: string; title?: string; artist?: string; ext?: string; bytes?: number; source?: string; fetchedAt?: number}> {
   const manifestPath = path.join(MUSIC_DIR, '.fetch-manifest.json');
   if (!fs.existsSync(manifestPath)) return {};
   try {
@@ -490,6 +554,22 @@ function readFetchManifest(): Record<string, {file?: string; title?: string; art
   } catch {
     return {};
   }
+}
+
+export function writeFetchManifestEntry(
+  keyword: string,
+  entry: {file: string; title: string; artist: string; source: string; ext: string; bytes: number; fetchedAt?: number}
+): void {
+  ensureDirs();
+  const manifestPath = path.join(MUSIC_DIR, '.fetch-manifest.json');
+  const current = readFetchManifest();
+  current[keyword] = {
+    ...entry,
+    fetchedAt: entry.fetchedAt || Math.floor(Date.now() / 1000),
+  };
+  const tmpPath = manifestPath + '.tmp';
+  fs.writeFileSync(tmpPath, JSON.stringify(current, null, 2), 'utf-8');
+  fs.renameSync(tmpPath, manifestPath);
 }
 
 export function matchLibraryTrackForEntry(
@@ -573,6 +653,146 @@ export function getServerFileById(id: string): CachedServerFile | undefined {
   return serverFiles.get(id);
 }
 
+export function deleteServerTracks(rawIds: string[]): {
+  deletedIds: string[];
+  deletedCount: number;
+  tracks: Track[];
+  playlists: Playlist[];
+  profile: ListeningProfile;
+} {
+  const uniqueIds = Array.from(
+    new Set(
+      (rawIds || [])
+        .map((id) => (typeof id === 'string' ? id.trim() : ''))
+        .filter((id) => /^srv_[a-f0-9]+$/i.test(id) || /^[A-Za-z0-9_-]{3,64}$/.test(id))
+    )
+  );
+  if (uniqueIds.length === 0) {
+    throw new Error('缺少有效的曲库曲目 ID');
+  }
+
+  ensureDirs();
+  const deletedIds: string[] = [];
+  const deletedBasenames = new Set<string>();
+  const resolvedMusicRoot = path.resolve(MUSIC_DIR);
+
+  for (const id of uniqueIds) {
+    const cached = serverFiles.get(id);
+    if (!cached) continue;
+
+    const resolvedFile = path.resolve(cached.filePath);
+    if (!resolvedFile.startsWith(resolvedMusicRoot + path.sep)) {
+      throw new Error('拒绝删除曲库目录以外的文件');
+    }
+
+    const baseName = path.basename(resolvedFile);
+    const stem = resolvedFile.slice(0, resolvedFile.length - path.extname(resolvedFile).length);
+    deletedBasenames.add(baseName);
+
+    try {
+      if (fs.existsSync(resolvedFile)) {
+        fs.unlinkSync(resolvedFile);
+      }
+    } catch (err) {
+      throw new Error(`删除音频文件失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
+
+    // Safely remove matching companion sidecar files (.lrc, cover images) inside MUSIC_DIR
+    for (const sidecarExt of ['.lrc', '.jpg', '.jpeg', '.png', '.webp']) {
+      const sidecarPath = path.resolve(stem + sidecarExt);
+      if (sidecarPath.startsWith(resolvedMusicRoot + path.sep) && fs.existsSync(sidecarPath)) {
+        try {
+          fs.unlinkSync(sidecarPath);
+        } catch {
+          // Ignore non-fatal companion cleanup error
+        }
+      }
+    }
+
+    fileMetaCache.delete(cached.filePath);
+    fileMetaCache.delete(resolvedFile);
+    serverFiles.delete(id);
+    deletedIds.push(id);
+  }
+
+  // Clean .fetch-manifest.json entries pointing to deleted files
+  if (deletedBasenames.size > 0) {
+    const manifestPath = path.join(MUSIC_DIR, '.fetch-manifest.json');
+    const manifest = readFetchManifest();
+    let manifestChanged = false;
+    for (const [kw, entry] of Object.entries(manifest)) {
+      if (entry?.file && deletedBasenames.has(entry.file)) {
+        delete manifest[kw];
+        manifestChanged = true;
+      }
+    }
+    if (manifestChanged) {
+      const tmpPath = manifestPath + '.tmp';
+      fs.writeFileSync(tmpPath, JSON.stringify(manifest, null, 2), 'utf-8');
+      fs.renameSync(tmpPath, manifestPath);
+    }
+  }
+
+  // Clean playlist, profile, category, and custom lyrics references
+  const deletedSet = new Set(deletedIds);
+  const db = loadDb();
+  if (deletedSet.size > 0) {
+    const now = Date.now();
+    for (const pl of db.playlists) {
+      const hadTrack = pl.trackIds.some((tid) => deletedSet.has(tid));
+      const hadSnap = (pl.tracksSnapshot || []).some((t) => deletedSet.has(t.id));
+      let hadEntry = false;
+      if (pl.pendingEntries) {
+        for (const entry of pl.pendingEntries) {
+          if (entry.matchedTrackId && deletedSet.has(entry.matchedTrackId)) {
+            entry.status = 'pending';
+            delete entry.matchedTrackId;
+            delete entry.error;
+            hadEntry = true;
+          }
+        }
+      }
+      if (hadTrack || hadSnap || hadEntry) {
+        pl.trackIds = pl.trackIds.filter((tid) => !deletedSet.has(tid));
+        pl.tracksSnapshot = (pl.tracksSnapshot || []).filter((t) => !deletedSet.has(t.id));
+        pl.updatedAt = now;
+      }
+    }
+
+    db.profile.likedTrackIds = db.profile.likedTrackIds.filter((tid) => !deletedSet.has(tid));
+    db.profile.recentTrackIds = db.profile.recentTrackIds.filter((tid) => !deletedSet.has(tid));
+
+    if (db.trackCategories) {
+      for (const tid of deletedSet) {
+        delete db.trackCategories[tid];
+      }
+    }
+    if (db.customLyrics) {
+      for (const tid of deletedSet) {
+        delete db.customLyrics[tid];
+      }
+    }
+    saveDb(db);
+  }
+
+  lastScannedAt = Date.now();
+  return {
+    deletedIds,
+    deletedCount: deletedIds.length,
+    tracks: getServerLibraryTracks(),
+    playlists: db.playlists,
+    profile: db.profile,
+  };
+}
+
+export function deleteServerTrack(trackId: string) {
+  const result = deleteServerTracks([trackId]);
+  if (result.deletedCount === 0) {
+    throw new Error('未在服务器曲库中找到该曲目');
+  }
+  return result;
+}
+
 export async function saveUploadedAudio(rawFilename: string, buffer: Buffer): Promise<Track | null> {
   ensureDirs();
   const safeBase = path.basename(rawFilename).replace(/[^\w.\-\u4e00-\u9fa5 ()[\]]+/g, '_');
@@ -582,6 +802,8 @@ export async function saveUploadedAudio(rawFilename: string, buffer: Buffer): Pr
   }
   const destPath = path.join(MUSIC_DIR, safeBase);
   fs.writeFileSync(destPath, buffer);
+  const indexed = await indexSingleServerFile(destPath);
+  if (indexed) return indexed;
   const tracks = await scanServerLibrary();
   return tracks.find((t) => t.sourceId === safeBase) || tracks[0] || null;
 }

@@ -9,6 +9,7 @@ import {
   Heart,
   History,
   Home,
+  KeyRound,
   Library,
   ListMusic,
   Maximize2,
@@ -70,6 +71,8 @@ import {
 import {ThemePicker} from './components/ThemePicker';
 import {formatDuration, TrackRow} from './components/TrackRow';
 import {WishlistModal} from './components/WishlistModal';
+import {PlatformAccountsModal} from './components/PlatformAccountsModal';
+import {ConfirmDialogModal} from './components/ConfirmDialogModal';
 import {useOnlineStatus} from './hooks/useOnlineStatus';
 import {audioEngine, EQ_PRESETS} from './services/audioEngine';
 import {extractAccentColor} from './services/colorExtractor';
@@ -84,6 +87,12 @@ import {
   removeOfflineTrack,
   saveCustomLyricsOffline,
 } from './services/offlineDb';
+import {
+  getCachedYouTubeAccessToken,
+  signInWithGoogleForYouTube,
+  signOutGoogleYouTube,
+  subscribeGoogleYouTubeAuth,
+} from './services/youtubeAuth';
 import {applyTheme, getInitialTheme, THEMES, type ThemeId} from './theme';
 import type {
   ExternalPlatformTag,
@@ -92,6 +101,8 @@ import type {
   ExternalPlaylistSearchPlatform,
   ListeningProfile,
   OfflineTrackRecord,
+  PlatformAccountPublic,
+  PlatformAccountType,
   Playlist,
   PlaylistFetchStatus,
   PlayMode,
@@ -211,6 +222,9 @@ export default function App() {
   const [queueOpen, setQueueOpen] = useState(false);
   const [createPlaylistOpen, setCreatePlaylistOpen] = useState(false);
   const [externalImportOpen, setExternalImportOpen] = useState(false);
+  const [externalImportInitialMode, setExternalImportInitialMode] = useState<
+    'search' | 'link' | 'youtube'
+  >('search');
   const [playlistFetchStatus, setPlaylistFetchStatus] = useState<PlaylistFetchStatus>({
     running: false,
     stopRequested: false,
@@ -232,6 +246,24 @@ export default function App() {
   const [playlistTargetTrack, setPlaylistTargetTrack] = useState<Track | null>(null);
   const [scanModalOpen, setScanModalOpen] = useState(false);
   const [wishlistModalOpen, setWishlistModalOpen] = useState(false);
+  const [platformAccountsModalOpen, setPlatformAccountsModalOpen] = useState(false);
+  const [platformAccountsInitial, setPlatformAccountsInitial] =
+    useState<PlatformAccountType>('bilibili');
+  const [platformAccounts, setPlatformAccounts] = useState<PlatformAccountPublic[]>([]);
+  const [googleUser, setGoogleUser] = useState<{
+    displayName: string | null;
+    email: string | null;
+    photoURL: string | null;
+  } | null>(null);
+  const [googleYouTubeToken, setGoogleYouTubeToken] = useState<string | null>(() =>
+    getCachedYouTubeAccessToken()
+  );
+  const [deleteConfirmTarget, setDeleteConfirmTarget] = useState<{
+    tracks: Track[];
+    title: string;
+    description: string;
+  } | null>(null);
+  const [deletingTracks, setDeletingTracks] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [libraryView, setLibraryView] = useState<'list' | 'grid'>('grid');
   const [mobileLibFilter, setMobileLibFilter] = useState<MobileLibFilter>('all');
@@ -572,16 +604,98 @@ export default function App() {
     }
   }, [loadPlaylistsAndRecommendations, showToast]);
 
+  const loadPlatformAccounts = useCallback(async () => {
+    try {
+      const res = await fetch('/api/platform-accounts');
+      if (!res.ok) return;
+      const data = (await res.json()) as {accounts?: PlatformAccountPublic[]};
+      if (Array.isArray(data.accounts)) {
+        setPlatformAccounts(data.accounts);
+      }
+    } catch {
+      // ignore offline
+    }
+  }, []);
+
+  const platformAccountsSummary = useMemo(() => {
+    const bili = platformAccounts.find((a) => a.platform === 'bilibili' && a.isActive);
+    const yt = platformAccounts.find((a) => a.platform === 'youtube' && a.isActive);
+    const parts: string[] = [];
+    if (bili) parts.push(`B站:${bili.label}`);
+    if (yt) parts.push(`YT:${yt.label}`);
+    if (googleUser) parts.push(`Google:${googleUser.displayName || googleUser.email || '已连'}`);
+    return parts.join(' · ');
+  }, [platformAccounts, googleUser]);
+
+  const openPlatformAccounts = useCallback((initial: PlatformAccountType = 'bilibili') => {
+    setPlatformAccountsInitial(initial);
+    setPlatformAccountsModalOpen(true);
+  }, []);
+
+  const openExternalImportModal = useCallback((mode: 'search' | 'link' | 'youtube' = 'search') => {
+    setExternalImportInitialMode(mode);
+    setExternalImportOpen(true);
+  }, []);
+
+  useEffect(() => {
+    return subscribeGoogleYouTubeAuth(({user, accessToken}) => {
+      setGoogleUser(
+        user
+          ? {
+              displayName: user.displayName,
+              email: user.email,
+              photoURL: user.photoURL,
+            }
+          : null
+      );
+      setGoogleYouTubeToken(accessToken);
+    });
+  }, []);
+
+  const handleGoogleYouTubeSignIn = useCallback(
+    async (
+      forceSelectAccount = true
+    ): Promise<{accessToken: string | null; cancelled?: boolean; error?: string}> => {
+      const result = await signInWithGoogleForYouTube(forceSelectAccount);
+      if (result.status === 'success') {
+        setGoogleUser({
+          displayName: result.user.displayName,
+          email: result.user.email,
+          photoURL: result.user.photoURL,
+        });
+        setGoogleYouTubeToken(result.accessToken);
+        showToast(`已登录 Google 账号：${result.user.displayName || result.user.email || 'YouTube 已授权'}`);
+        return {accessToken: result.accessToken};
+      }
+      if (result.status === 'cancelled') {
+        showToast('已取消 Google 登录；若未主动关闭，请确认浏览器允许弹出登录窗口');
+        return {accessToken: null, cancelled: true};
+      }
+      showToast(result.message);
+      return {accessToken: null, error: result.message};
+    },
+    [showToast]
+  );
+
+  const handleGoogleYouTubeSignOut = useCallback(async () => {
+    await signOutGoogleYouTube();
+    setGoogleUser(null);
+    setGoogleYouTubeToken(null);
+    showToast('已退出 Google 账号授权');
+  }, [showToast]);
+
   useEffect(() => {
     void refreshLocalAndOffline();
     void loadDiscover('全部');
     void loadPlaylistsAndRecommendations();
     void pollPlaylistFetchStatus();
+    void loadPlatformAccounts();
   }, [
     refreshLocalAndOffline,
     loadDiscover,
     loadPlaylistsAndRecommendations,
     pollPlaylistFetchStatus,
+    loadPlatformAccounts,
   ]);
 
   useEffect(() => {
@@ -1313,16 +1427,26 @@ export default function App() {
   );
 
   const handleFetchAndPlayKeyword = useCallback(
-    async (rawKeyword: string) => {
+    async (rawKeyword: string, candidate?: WishlistCandidate) => {
       const kw = rawKeyword.trim();
       if (!kw || fetchingPlayKeyword) return;
       setFetchingPlayKeyword(kw);
-      showToast(`正在从网络抓取「${kw}」并准备播放...`);
+      showToast(`正在从网络高速抓取「${kw}」并准备播放...`);
       try {
         const res = await fetch('/api/wishlist/fetch-one', {
           method: 'POST',
           headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({keyword: kw}),
+          body: JSON.stringify({
+            keyword: kw,
+            candidate: candidate
+              ? {
+                  source: candidate.source,
+                  url: candidate.url,
+                  title: candidate.title,
+                  artist: candidate.artist,
+                }
+              : undefined,
+          }),
         });
         const data = (await res.json()) as {
           ok?: boolean;
@@ -1510,7 +1634,7 @@ export default function App() {
     }
   };
 
-  const handleRescanServer = async () => {
+  const handleRescanServer = useCallback(async () => {
     setScanning(true);
     setScanStatus('正在重新扫描云服务器媒体目录...');
     try {
@@ -1528,7 +1652,7 @@ export default function App() {
     } finally {
       setScanning(false);
     }
-  };
+  }, [showToast]);
 
   const handleCreatePlaylist = async (name: string, description: string, category?: string) => {
     const res = await fetch('/api/playlists', {
@@ -1697,6 +1821,136 @@ export default function App() {
       showToast('已从歌单移除');
     }
   };
+
+  const handleAddEntryToPlaylist = useCallback(
+    async (playlistId: string, keyword: string) => {
+      const res = await fetch(`/api/playlists/${playlistId}/entries`, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({keyword}),
+      });
+      const data = (await res.json()) as {
+        playlists?: Playlist[];
+        matchedTrack?: Track;
+        alreadyInPlaylist?: boolean;
+        error?: string;
+      };
+      if (!res.ok) {
+        showToast(data.error || '添加歌曲失败');
+        return;
+      }
+      if (Array.isArray(data.playlists)) setPlaylists(data.playlists);
+      if (data.alreadyInPlaylist) {
+        showToast('该歌曲已在歌单中');
+      } else if (data.matchedTrack) {
+        showToast(`曲库已命中「${data.matchedTrack.title}」，已直接加入歌单`);
+      } else {
+        showToast(`已将「${keyword}」加入歌单待抓队列`);
+      }
+    },
+    [showToast]
+  );
+
+  const handleDeletePlaylistEntry = useCallback(
+    async (playlistId: string, entryId: string) => {
+      const res = await fetch(
+        `/api/playlists/${playlistId}/entries/${encodeURIComponent(entryId)}`,
+        {method: 'DELETE'}
+      );
+      const data = (await res.json()) as {playlists?: Playlist[]; error?: string};
+      if (!res.ok) {
+        showToast(data.error || '移除待抓条目失败');
+        return;
+      }
+      if (Array.isArray(data.playlists)) setPlaylists(data.playlists);
+      showToast('已移除待抓曲目');
+    },
+    [showToast]
+  );
+
+  const handleRequestDeleteLibraryTrack = useCallback((track: Track) => {
+    const isServer = track.source === 'server';
+    setDeleteConfirmTarget({
+      tracks: [track],
+      title: isServer ? `永久删除服务器曲目「${track.title}」？` : `移除本机曲目「${track.title}」？`,
+      description: isServer
+        ? '此操作将永久删除云服务器磁盘上的该音频文件及配套歌词/封面，并同步从各歌单与喜欢列表中移除。'
+        : '此操作将从本机浏览器已扫描曲目记录中移除该歌曲。',
+    });
+  }, []);
+
+  const handleRequestBatchDeleteLibraryTracks = useCallback((tracks: Track[]) => {
+    if (tracks.length === 0) return;
+    const serverCount = tracks.filter((t) => t.source === 'server').length;
+    setDeleteConfirmTarget({
+      tracks,
+      title: `确认删除所选 ${tracks.length} 首曲目？`,
+      description:
+        serverCount > 0
+          ? `其中包含 ${serverCount} 首服务器曲库音频文件，删除后将从服务器磁盘永久移除并清理相关歌单引用，无法恢复。`
+          : `将从本机扫描记录中移除所选 ${tracks.length} 首曲目。`,
+    });
+  }, []);
+
+  const handleConfirmDeleteLibraryTracks = useCallback(async () => {
+    if (!deleteConfirmTarget || deletingTracks) return;
+    setDeletingTracks(true);
+    try {
+      const targetTracks = deleteConfirmTarget.tracks;
+      const localItems = targetTracks.filter((t) => t.source === 'local');
+      const serverItems = targetTracks.filter((t) => t.source === 'server');
+
+      if (localItems.length > 0) {
+        await Promise.all(localItems.map((t) => removeLocalScannedRecord(t.id)));
+        await refreshLocalAndOffline();
+      }
+
+      if (serverItems.length > 0) {
+        const res =
+          serverItems.length === 1
+            ? await fetch(`/api/server-library/${encodeURIComponent(serverItems[0].id)}`, {
+                method: 'DELETE',
+              })
+            : await fetch('/api/server-library/delete-batch', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({ids: serverItems.map((t) => t.id)}),
+              });
+        const data = (await res.json()) as {
+          tracks?: Track[];
+          playlists?: Playlist[];
+          profile?: ListeningProfile;
+          deletedCount?: number;
+          error?: string;
+        };
+        if (!res.ok) {
+          showToast(data.error || '删除服务器曲目失败');
+          return;
+        }
+        if (Array.isArray(data.tracks)) setServerTracks(data.tracks);
+        if (Array.isArray(data.playlists)) setPlaylists(data.playlists);
+        if (data.profile) setProfile(data.profile);
+      }
+
+      const deletedIdSet = new Set(targetTracks.map((t) => t.id));
+      if (currentTrack && deletedIdSet.has(currentTrack.id)) {
+        audioEngine.pause();
+        setCurrentTrack(null);
+        setIsPlaying(false);
+      }
+
+      showToast(
+        targetTracks.length === 1
+          ? `已删除「${targetTracks[0].title}」`
+          : `已删除 ${targetTracks.length} 首曲目`
+      );
+      setDeleteConfirmTarget(null);
+    } catch {
+      showToast('删除曲目时发生网络错误');
+    } finally {
+      setDeletingTracks(false);
+    }
+  }, [currentTrack, deleteConfirmTarget, deletingTracks, refreshLocalAndOffline, showToast]);
 
   const handleDeletePlaylist = async (playlistId: string) => {
     const res = await fetch(`/api/playlists/${playlistId}`, {method: 'DELETE'});
@@ -1977,6 +2231,9 @@ export default function App() {
     removeLabel?: string;
     canRemove?: (track: Track) => boolean;
     onRemove?: (track: Track) => void | Promise<void>;
+    selectable?: boolean;
+    selectedIds?: Set<string>;
+    onToggleSelect?: (track: Track) => void;
     compact?: boolean;
   }
 
@@ -2005,6 +2262,9 @@ export default function App() {
               onAddToQueue={handleAddToQueue}
               onRemoveFromView={allowRemove ? (t) => void opts.onRemove?.(t) : undefined}
               removeLabel={opts.removeLabel}
+              selectable={opts.selectable}
+              selected={opts.selectedIds ? opts.selectedIds.has(track.id) : false}
+              onToggleSelect={opts.onToggleSelect}
               compact={opts.compact}
               resolvedCategory={opts.withCategory ? classifyTrack(track) : undefined}
               categoryOptions={opts.withCategory ? dynamicTrackCategories : undefined}
@@ -2293,6 +2553,14 @@ export default function App() {
             </button>
             <button
               type="button"
+              onClick={() => openPlatformAccounts('bilibili')}
+              className="w-full flex items-center gap-3 px-3 min-h-[40px] rounded-[14px] text-sm font-medium vp-t2 hover:bg-[var(--vp-surface-2)] transition-colors cursor-pointer"
+            >
+              <KeyRound className="w-[18px] h-[18px] vp-pt shrink-0" />
+              <span className="flex-1 text-left truncate">YouTube / B站账号</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setThemePickerOpen(true)}
               className="w-full flex items-center gap-3 px-3 min-h-[40px] rounded-[14px] text-sm font-medium vp-t2 hover:bg-[var(--vp-surface-2)] transition-colors cursor-pointer"
             >
@@ -2429,7 +2697,7 @@ export default function App() {
                 netSearchError={netSearchError}
                 fetchingPlayKeyword={fetchingPlayKeyword}
                 onSearchNetCandidates={(q) => void handleSearchNetCandidates(q)}
-                onFetchAndPlayKeyword={(kw) => void handleFetchAndPlayKeyword(kw)}
+                onFetchAndPlayKeyword={(kw, cand) => void handleFetchAndPlayKeyword(kw, cand)}
                 onAddKeywordToWishlist={(kw) => void handleAddKeywordToWishlist(kw)}
                 onClearNetSearch={() => {
                   setNetSearchedQuery('');
@@ -2487,7 +2755,7 @@ export default function App() {
                 netSearchError={netSearchError}
                 fetchingPlayKeyword={fetchingPlayKeyword}
                 onSearchNetCandidates={(q) => void handleSearchNetCandidates(q)}
-                onFetchAndPlayKeyword={(kw) => void handleFetchAndPlayKeyword(kw)}
+                onFetchAndPlayKeyword={(kw, cand) => void handleFetchAndPlayKeyword(kw, cand)}
                 onAddKeywordToWishlist={(kw) => void handleAddKeywordToWishlist(kw)}
                 onClearNetSearch={() => {
                   setNetSearchedQuery('');
@@ -2522,7 +2790,7 @@ export default function App() {
                 onRescanServer={() => void handleRescanServer()}
                 onOpenScanModal={() => setScanModalOpen(true)}
                 onOpenCreatePlaylist={() => setCreatePlaylistOpen(true)}
-                onOpenExternalImport={() => setExternalImportOpen(true)}
+                onOpenExternalImport={() => openExternalImportModal('search')}
                 onOpenWishlist={() => setWishlistModalOpen(true)}
                 onOpenPlaylist={openPlaylist}
                 onOpenAlbum={(albumName) => {
@@ -2536,11 +2804,8 @@ export default function App() {
                   void runSearch(artist, 'artist');
                 }}
                 onOpenOfflineTab={() => setActiveTab('offline')}
-                onRemoveLocalTrack={async (t) => {
-                  await removeLocalScannedRecord(t.id);
-                  await refreshLocalAndOffline();
-                  showToast('已移除本机扫描记录');
-                }}
+                onRemoveLibraryTrack={handleRequestDeleteLibraryTrack}
+                onBatchRemoveLibraryTracks={handleRequestBatchDeleteLibraryTracks}
                 renderTrackTableHeader={renderTrackTableHeader}
                 renderTrackList={renderTrackList}
               />
@@ -2554,18 +2819,23 @@ export default function App() {
                 selectedPlaylistCategory={selectedPlaylistCategory}
                 playlistViewMode={playlistViewMode}
                 activePlaylist={activePlaylist}
+                serverTracks={serverTracks}
                 playlistFetchStatus={playlistFetchStatus}
                 fetchingEntryId={fetchingEntryId}
                 onSelectCategory={setSelectedPlaylistCategory}
                 onSetViewMode={setPlaylistViewMode}
                 onOpenPlaylist={openPlaylist}
                 onOpenCreatePlaylist={() => setCreatePlaylistOpen(true)}
-                onOpenExternalImport={() => setExternalImportOpen(true)}
+                onOpenExternalImport={() => openExternalImportModal('search')}
+                onOpenYouTubePrivateSync={() => openExternalImportModal('youtube')}
                 onUpdatePlaylistCategory={(id, cat) => void handleUpdatePlaylistCategory(id, cat)}
                 onStartPlaylistFetch={(id, inc) => void handleStartPlaylistFetch(id, inc)}
                 onStartCategoryFetch={(cat, inc) => void handleStartCategoryFetch(cat, inc)}
                 onStopPlaylistFetch={() => void handleStopPlaylistFetch()}
                 onFetchSingleEntry={(plId, entryId) => void handleFetchSingleEntry(plId, entryId)}
+                onAddEntryToPlaylist={handleAddEntryToPlaylist}
+                onAddTrackToPlaylist={handleAddTrackToPlaylist}
+                onDeletePlaylistEntry={handleDeletePlaylistEntry}
                 onSyncPlaylistToWishlist={(id) => void handleSyncPlaylistToWishlist(id)}
                 onDeletePlaylist={(id) => void handleDeletePlaylist(id)}
                 onRemoveTrackFromPlaylist={handleRemoveTrackFromPlaylist}
@@ -2614,6 +2884,8 @@ export default function App() {
                 onOpenSleepTimer={() => setSleepTimerModalOpen(true)}
                 onCyclePlayMode={cyclePlayMode}
                 onOpenWishlist={() => setWishlistModalOpen(true)}
+                onOpenPlatformAccounts={() => openPlatformAccounts('bilibili')}
+                platformAccountsSummary={platformAccountsSummary}
                 onOpenExternalImport={() => setExternalImportOpen(true)}
                 onOpenScanModal={() => setScanModalOpen(true)}
                 onOpenPlaylists={() => {
@@ -3362,6 +3634,13 @@ export default function App() {
                     run: () => setWishlistModalOpen(true),
                   },
                   {
+                    id: 'platform-accounts',
+                    label: 'YouTube / B站账号',
+                    value: platformAccountsSummary || undefined,
+                    Icon: KeyRound,
+                    run: () => openPlatformAccounts('bilibili'),
+                  },
+                  {
                     id: 'external',
                     label: '导入他站歌单',
                     Icon: Globe,
@@ -3541,10 +3820,16 @@ export default function App() {
 
       <ExternalPlaylistImportModal
         open={externalImportOpen}
+        initialMode={externalImportInitialMode}
         categories={dynamicTrackCategories}
         serverTracks={serverTracks}
+        googleUser={googleUser}
+        googleAccessToken={googleYouTubeToken}
+        onGoogleSignIn={handleGoogleYouTubeSignIn}
+        onGoogleSignOut={handleGoogleYouTubeSignOut}
         onClose={() => setExternalImportOpen(false)}
         onAddCategory={handleAddCategory}
+        onOpenPlatformAccounts={(p) => openPlatformAccounts(p || 'bilibili')}
         onToast={showToast}
         onImported={async ({playlist, playlists: nextLists, categories: nextCats, matchedCount, startFetch}) => {
           setPlaylists(nextLists);
@@ -3582,9 +3867,35 @@ export default function App() {
 
       <WishlistModal
         open={wishlistModalOpen}
+        serverTracks={serverTracks}
         onClose={() => setWishlistModalOpen(false)}
         onSyncComplete={handleRescanServer}
+        onPlayTrack={(t) => void playTrack(t, serverTracks, '云服务器曲库')}
+        onRequestDeleteServerTrack={handleRequestDeleteLibraryTrack}
+        onOpenPlatformAccounts={() => openPlatformAccounts('bilibili')}
+        platformAccountsSummary={platformAccountsSummary}
         onToast={showToast}
+      />
+
+      <PlatformAccountsModal
+        open={platformAccountsModalOpen}
+        initialPlatform={platformAccountsInitial}
+        onClose={() => setPlatformAccountsModalOpen(false)}
+        onAccountsChanged={setPlatformAccounts}
+        onToast={showToast}
+      />
+
+      <ConfirmDialogModal
+        open={Boolean(deleteConfirmTarget)}
+        title={deleteConfirmTarget?.title || '确认删除'}
+        description={deleteConfirmTarget?.description || ''}
+        confirmLabel="确认删除"
+        danger
+        busy={deletingTracks}
+        onConfirm={handleConfirmDeleteLibraryTracks}
+        onCancel={() => {
+          if (!deletingTracks) setDeleteConfirmTarget(null);
+        }}
       />
 
       <ThemePicker

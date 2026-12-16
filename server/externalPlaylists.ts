@@ -22,12 +22,20 @@ import {
   saveDb,
   scanServerLibrary,
 } from './storage.ts';
+import {getActiveCookieFile} from './platformAccounts.ts';
 import {fetchSingleWishlistTrack} from './wishlist.ts';
 
 const execFileAsync = promisify(execFile);
 
 const MAX_LOG_LINES = 200;
-const FETCH_GAP_MS = 1800;
+const PLAYLIST_FETCH_CONCURRENCY = 3;
+
+let dbWriteChain: Promise<unknown> = Promise.resolve();
+function withDbWriteLock<T>(fn: () => T): Promise<T> {
+  const next = dbWriteChain.then(fn, fn);
+  dbWriteChain = next.catch(() => {});
+  return next;
+}
 
 const fetchStatus: PlaylistFetchStatus = {
   running: false,
@@ -1589,7 +1597,13 @@ async function fetchYtDlpPlaylistDetail(
   if (!bin) {
     throw new Error('当前环境未安装 yt-dlp，暂无法直接解析 YouTube / B站合集链接');
   }
-  const {stdout} = await execFileAsync(bin, ['--flat-playlist', '-J', '--no-warnings', url], {
+  const args = ['--flat-playlist', '-J', '--no-warnings'];
+  const cookieFile = getActiveCookieFile(platform);
+  if (cookieFile) {
+    args.push('--cookies', cookieFile);
+  }
+  args.push(url);
+  const {stdout} = await execFileAsync(bin, args, {
     timeout: 25000,
     maxBuffer: 4 * 1024 * 1024,
   });
@@ -1852,6 +1866,7 @@ export function createImportedPlaylist(params: {
         album: t.album?.trim(),
         duration: t.duration,
         keyword: kw,
+        sourceUrl: typeof t.sourceUrl === 'string' && t.sourceUrl.trim() ? t.sourceUrl.trim() : undefined,
       });
     }
   }
@@ -1863,6 +1878,7 @@ export function createImportedPlaylist(params: {
     artist: item.artist,
     album: item.album,
     duration: item.duration,
+    sourceUrl: item.sourceUrl,
     status: 'pending',
   }));
 
@@ -1947,6 +1963,134 @@ function markEntryFailedInDb(playlistId: string, entryId: string, errorMessage: 
   }
 }
 
+export function addEntryToPlaylist(
+  playlistId: string,
+  params: {keyword: string; title?: string; artist?: string; sourceUrl?: string}
+): {playlist: Playlist; playlists: Playlist[]; matchedTrack?: Track; alreadyInPlaylist?: boolean} {
+  const rawKeyword = (params.keyword || '').replace(/[\r\n]+/g, ' ').trim().replace(/\s+/g, ' ');
+  if (!rawKeyword) {
+    throw new Error('请输入要添加的歌曲关键词或「歌名 歌手」');
+  }
+
+  let parsedTitle = (params.title || '').trim();
+  let parsedArtist = (params.artist || '').trim();
+  if (!parsedTitle) {
+    const sep = rawKeyword.match(/^(.+?)\s+[-—–]\s+(.+)$/);
+    if (sep) {
+      parsedTitle = sep[1].trim();
+      if (!parsedArtist) parsedArtist = sep[2].trim();
+    } else {
+      parsedTitle = rawKeyword;
+    }
+  }
+  if (!parsedArtist) parsedArtist = '未知歌手';
+
+  const db = loadDb();
+  if (!db.trackCategories) db.trackCategories = {};
+  const target = db.playlists.find((p) => p.id === playlistId);
+  if (!target) {
+    throw new Error('歌单不存在');
+  }
+
+  if (!target.pendingEntries) {
+    target.pendingEntries = [];
+  }
+
+  const normalizedKw = rawKeyword.toLowerCase();
+  const duplicateEntry = target.pendingEntries.find(
+    (e) => e.keyword.trim().toLowerCase() === normalizedKw
+  );
+  if (duplicateEntry && duplicateEntry.status === 'downloaded') {
+    return {playlist: target, playlists: db.playlists, alreadyInPlaylist: true};
+  }
+
+  const now = Date.now();
+  const serverTracks = getServerLibraryTracks();
+  const entry: PlaylistImportEntry = duplicateEntry || {
+    id: `ent_${now}_${Math.random().toString(36).slice(2, 7)}`,
+    keyword: rawKeyword,
+    title: parsedTitle,
+    artist: parsedArtist,
+    sourceUrl: params.sourceUrl?.trim() || undefined,
+    status: 'pending',
+  };
+
+  if (!duplicateEntry) {
+    target.pendingEntries.unshift(entry);
+  } else if (duplicateEntry.status === 'failed') {
+    duplicateEntry.status = 'pending';
+    delete duplicateEntry.error;
+  }
+
+  const matched = matchLibraryTrackForEntry(entry, serverTracks);
+  if (matched) {
+    entry.status = 'downloaded';
+    entry.matchedTrackId = matched.id;
+    delete entry.error;
+    if (!target.trackIds.includes(matched.id)) {
+      target.trackIds.push(matched.id);
+    }
+    const snap = target.tracksSnapshot || [];
+    if (!snap.some((t) => t.id === matched.id)) {
+      target.tracksSnapshot = [...snap, matched];
+    }
+    if (target.category && target.category !== '未分类' && !db.trackCategories[matched.id]) {
+      db.trackCategories[matched.id] = target.category;
+    }
+  }
+
+  target.updatedAt = now;
+  saveDb(db);
+  return {
+    playlist: target,
+    playlists: db.playlists,
+    matchedTrack: matched || undefined,
+  };
+}
+
+export function deletePlaylistEntry(
+  playlistId: string,
+  entryId: string
+): {playlist: Playlist; playlists: Playlist[]} {
+  const db = loadDb();
+  const target = db.playlists.find((p) => p.id === playlistId);
+  if (!target) {
+    throw new Error('歌单不存在');
+  }
+  const entries = target.pendingEntries || [];
+  const existing = entries.find((e) => e.id === entryId);
+  if (!existing) {
+    throw new Error('未找到该待抓取条目');
+  }
+  target.pendingEntries = entries.filter((e) => e.id !== entryId);
+  if (existing.matchedTrackId) {
+    target.trackIds = target.trackIds.filter((id) => id !== existing.matchedTrackId);
+    target.tracksSnapshot = (target.tracksSnapshot || []).filter(
+      (t) => t.id !== existing.matchedTrackId
+    );
+  }
+  target.updatedAt = Date.now();
+  saveDb(db);
+  return {playlist: target, playlists: db.playlists};
+}
+
+async function fetchPlaylistEntryWithFallback(entry: PlaylistImportEntry) {
+  if (entry.sourceUrl && /youtube\.com|youtu\.be/i.test(entry.sourceUrl) && getActiveCookieFile('youtube')) {
+    try {
+      const directRes = await fetchSingleWishlistTrack(entry.keyword, false, {
+        source: 'youtube',
+        url: entry.sourceUrl,
+        title: entry.title,
+        artist: entry.artist,
+      });
+      if (directRes.ok) return directRes;
+    } catch {
+      // Fallback to multi-source keyword search below
+    }
+  }
+  return fetchSingleWishlistTrack(entry.keyword, false);
+}
+
 export async function fetchSinglePlaylistEntry(
   playlistId: string,
   entryId: string
@@ -1985,7 +2129,7 @@ export async function fetchSinglePlaylistEntry(
     };
   }
 
-  const res = await fetchSingleWishlistTrack(entry.keyword, false);
+  const res = await fetchPlaylistEntryWithFallback(entry);
   if (!res.ok) {
     markEntryFailedInDb(playlistId, entryId, res.message);
     const nextDb = loadDb();
@@ -1998,17 +2142,19 @@ export async function fetchSinglePlaylistEntry(
     };
   }
 
-  const refreshedTracks = await scanServerLibrary();
-  const matched = matchLibraryTrackForEntry(entry, refreshedTracks);
+  const refreshedTracks = res.matchedTrack ? res.tracks : await scanServerLibrary();
+  const matched = res.matchedTrack || matchLibraryTrackForEntry(entry, refreshedTracks);
   if (matched) {
-    linkTrackIntoDbPlaylist(playlistId, entryId, matched);
+    await withDbWriteLock(() => linkTrackIntoDbPlaylist(playlistId, entryId, matched));
   } else {
-    const nextDb = loadDb();
-    const pl = nextDb.playlists.find((p) => p.id === playlistId);
-    if (pl) {
-      reconcilePlaylistEntriesWithLibrary(pl, refreshedTracks, nextDb.trackCategories);
-      saveDb(nextDb);
-    }
+    await withDbWriteLock(() => {
+      const nextDb = loadDb();
+      const pl = nextDb.playlists.find((p) => p.id === playlistId);
+      if (pl) {
+        reconcilePlaylistEntriesWithLibrary(pl, refreshedTracks, nextDb.trackCategories);
+        saveDb(nextDb);
+      }
+    });
   }
 
   const finalDb = loadDb();
@@ -2094,65 +2240,70 @@ export function startPlaylistFetchJob(options: {
   fetchStatus.startedAt = Date.now();
   fetchStatus.finishedAt = null;
   fetchStatus.logs = [
-    `[歌单抓取] 开始抓取（${
+    `[歌单抓取] 启动 ${PLAYLIST_FETCH_CONCURRENCY} 线程并发抓取（${
       scope === 'playlist' ? `歌单：${targetPlaylistName}` : `分类：${targetCategory}`
     }，共 ${queue.length} 首待抓曲目）`,
   ];
 
   void (async () => {
     try {
-      for (let i = 0; i < queue.length; i++) {
-        if (fetchStatus.stopRequested) {
-          appendFetchLog('[歌单抓取] 已按请求中止后续抓取');
-          break;
-        }
-        const item = queue[i];
-        fetchStatus.currentTrackKeyword = item.entry.keyword;
-        appendFetchLog(
-          `[${i + 1}/${queue.length}] 「${item.playlistName}」→ ${item.entry.keyword}`
-        );
-
-        const currentTracks = getServerLibraryTracks();
-        const existingMatch = matchLibraryTrackForEntry(item.entry, currentTracks);
-        if (existingMatch) {
-          linkTrackIntoDbPlaylist(item.playlistId, item.entry.id, existingMatch);
-          fetchStatus.skippedCount += 1;
-          fetchStatus.completedCount += 1;
-          appendFetchLog(`   ↳ 曲库已存在，已自动关联：${existingMatch.title}`);
-          continue;
-        }
-
-        try {
-          const res = await fetchSingleWishlistTrack(item.entry.keyword, false);
-          if (res.ok) {
-            const refreshed = await scanServerLibrary();
-            const matched = matchLibraryTrackForEntry(item.entry, refreshed);
-            if (matched) {
-              linkTrackIntoDbPlaylist(item.playlistId, item.entry.id, matched);
-            }
-            if (res.skippedExisting) {
-              fetchStatus.skippedCount += 1;
-              appendFetchLog(`   ↳ 已存在并关联：${item.entry.keyword}`);
-            } else {
-              fetchStatus.successCount += 1;
-              appendFetchLog(`   ↳ 抓取成功并已入库分类`);
-            }
-          } else {
-            fetchStatus.failedCount += 1;
-            markEntryFailedInDb(item.playlistId, item.entry.id, res.message);
-            appendFetchLog(`   ↳ 抓取失败：${res.message}`);
+      let cursor = 0;
+      const runWorker = async () => {
+        while (cursor < queue.length) {
+          if (fetchStatus.stopRequested) {
+            break;
           }
-        } catch (err) {
-          fetchStatus.failedCount += 1;
-          const msg = err instanceof Error ? err.message : '抓取异常';
-          markEntryFailedInDb(item.playlistId, item.entry.id, msg);
-          appendFetchLog(`   ↳ 抓取异常：${msg}`);
-        }
+          const idx = cursor++;
+          const item = queue[idx];
+          fetchStatus.currentTrackKeyword = item.entry.keyword;
+          appendFetchLog(
+            `[${idx + 1}/${queue.length}] 「${item.playlistName}」→ ${item.entry.keyword}`
+          );
 
-        fetchStatus.completedCount += 1;
-        if (i < queue.length - 1 && !fetchStatus.stopRequested) {
-          await new Promise((r) => setTimeout(r, FETCH_GAP_MS));
+          const currentTracks = getServerLibraryTracks();
+          const existingMatch = matchLibraryTrackForEntry(item.entry, currentTracks);
+          if (existingMatch) {
+            await withDbWriteLock(() => linkTrackIntoDbPlaylist(item.playlistId, item.entry.id, existingMatch));
+            fetchStatus.skippedCount += 1;
+            fetchStatus.completedCount += 1;
+            appendFetchLog(`   ↳ 曲库已存在，已自动关联：${existingMatch.title}`);
+            continue;
+          }
+
+          try {
+            const res = await fetchPlaylistEntryWithFallback(item.entry);
+            if (res.ok) {
+              const matched = res.matchedTrack || matchLibraryTrackForEntry(item.entry, res.tracks);
+              if (matched) {
+                await withDbWriteLock(() => linkTrackIntoDbPlaylist(item.playlistId, item.entry.id, matched));
+              }
+              if (res.skippedExisting) {
+                fetchStatus.skippedCount += 1;
+                appendFetchLog(`   ↳ 已存在并关联：${item.entry.keyword}`);
+              } else {
+                fetchStatus.successCount += 1;
+                appendFetchLog(`   ↳ 抓取成功并已入库分类`);
+              }
+            } else {
+              fetchStatus.failedCount += 1;
+              await withDbWriteLock(() => markEntryFailedInDb(item.playlistId, item.entry.id, res.message));
+              appendFetchLog(`   ↳ 抓取失败：${res.message}`);
+            }
+          } catch (err) {
+            fetchStatus.failedCount += 1;
+            const msg = err instanceof Error ? err.message : '抓取异常';
+            await withDbWriteLock(() => markEntryFailedInDb(item.playlistId, item.entry.id, msg));
+            appendFetchLog(`   ↳ 抓取异常：${msg}`);
+          }
+
+          fetchStatus.completedCount += 1;
         }
+      };
+
+      const workerCount = Math.min(PLAYLIST_FETCH_CONCURRENCY, Math.max(1, queue.length));
+      await Promise.all(Array.from({length: workerCount}, () => runWorker()));
+      if (fetchStatus.stopRequested) {
+        appendFetchLog('[歌单抓取] 已按请求中止后续抓取');
       }
     } finally {
       fetchStatus.running = false;

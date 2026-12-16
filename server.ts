@@ -17,6 +17,8 @@ import {
 import {
   addPlaylistCategory,
   deletePlaylistCategory,
+  deleteServerTrack,
+  deleteServerTracks,
   getCustomLyrics,
   getLastScannedAt,
   getPlaylistCategories,
@@ -34,7 +36,9 @@ import {
   watchMusicDir,
 } from './server/storage.ts';
 import {
+  addEntryToPlaylist,
   createImportedPlaylist,
+  deletePlaylistEntry,
   fetchSinglePlaylistEntry,
   getExternalPlatformTags,
   getExternalPlaylistFetchStatus,
@@ -45,6 +49,12 @@ import {
   stopExternalPlaylistFetchJob,
 } from './server/externalPlaylists.ts';
 import {
+  extractBearerToken,
+  fetchMyYouTubePlaylistDetail,
+  fetchMyYouTubePlaylists,
+  YouTubeApiError,
+} from './server/youtubeApi.ts';
+import {
   addWishlistItem,
   fetchSingleWishlistTrack,
   getWishlistSyncStatus,
@@ -53,10 +63,21 @@ import {
   searchWishlistCandidates,
   startWishlistSync,
 } from './server/wishlist.ts';
+import {clearFastSearchCache} from './server/fastMusicFetch.ts';
+import {
+  activatePlatformAccount,
+  deletePlatformAccount,
+  listPlatformAccounts,
+  pollBilibiliQrLogin,
+  startBilibiliQrLogin,
+  upsertPlatformAccount,
+  verifyPlatformAccount,
+} from './server/platformAccounts.ts';
 import type {
   ExternalPlaylistPlatform,
   ExternalPlaylistSearchPlatform,
   ExternalPlaylistTrackDraft,
+  PlatformAccountType,
   Playlist,
   SyncedLyricsResult,
   Track,
@@ -80,6 +101,7 @@ async function proxyRemoteAudio(
     const upstream = await fetch(targetUrl, {
       headers: upstreamHeaders,
       redirect: 'follow',
+      signal: AbortSignal.timeout(25000),
     });
 
     if (!upstream.ok && upstream.status !== 206) {
@@ -321,6 +343,31 @@ async function startServer() {
     }
   );
 
+  app.delete('/api/server-library/:id', (req, res) => {
+    try {
+      const result = deleteServerTrack(req.params.id);
+      clearFastSearchCache();
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '删除曲库歌曲失败';
+      const status = msg.includes('未在服务器曲库中找到') ? 404 : 400;
+      res.status(status).json({error: msg});
+    }
+  });
+
+  app.post('/api/server-library/delete-batch', (req, res) => {
+    try {
+      const ids = Array.isArray(req.body?.ids)
+        ? req.body.ids.filter((id: unknown): id is string => typeof id === 'string')
+        : [];
+      const result = deleteServerTracks(ids);
+      clearFastSearchCache();
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({error: err instanceof Error ? err.message : '批量删除曲库歌曲失败'});
+    }
+  });
+
   // 6.5 Wishlist management & sync
   app.get('/api/wishlist', (_req, res) => {
     try {
@@ -367,7 +414,18 @@ async function startServer() {
     try {
       const keyword = typeof req.body?.keyword === 'string' ? req.body.keyword : '';
       const force = req.body?.force === true;
-      const result = await fetchSingleWishlistTrack(keyword, force);
+      const rawCand = req.body?.candidate;
+      const candidate =
+        rawCand && typeof rawCand === 'object'
+          ? {
+              source: typeof rawCand.source === 'string' ? rawCand.source : undefined,
+              url: typeof rawCand.url === 'string' ? rawCand.url : undefined,
+              title: typeof rawCand.title === 'string' ? rawCand.title : undefined,
+              artist: typeof rawCand.artist === 'string' ? rawCand.artist : undefined,
+              coverUrl: typeof rawCand.coverUrl === 'string' ? rawCand.coverUrl : undefined,
+            }
+          : undefined;
+      const result = await fetchSingleWishlistTrack(keyword, force, candidate);
       if (!result.ok) {
         res.status(422).json(result);
         return;
@@ -389,6 +447,132 @@ async function startServer() {
 
   app.get('/api/wishlist/sync/status', (_req, res) => {
     res.json(getWishlistSyncStatus());
+  });
+
+  // 6.6 Platform Accounts & Cookies (YouTube / Bilibili multi-account switching)
+  app.get('/api/platform-accounts', (_req, res) => {
+    try {
+      res.json(listPlatformAccounts());
+    } catch (err) {
+      res.status(500).json({error: err instanceof Error ? err.message : '读取平台账号失败'});
+    }
+  });
+
+  app.post('/api/platform-accounts', async (req, res) => {
+    try {
+      const platform = req.body?.platform as PlatformAccountType;
+      if (platform !== 'bilibili' && platform !== 'youtube') {
+        res.status(400).json({error: '平台仅支持 bilibili 或 youtube'});
+        return;
+      }
+      const result = await upsertPlatformAccount({
+        id: typeof req.body?.id === 'string' ? req.body.id : undefined,
+        platform,
+        label: typeof req.body?.label === 'string' ? req.body.label : undefined,
+        username: typeof req.body?.username === 'string' ? req.body.username : undefined,
+        password: typeof req.body?.password === 'string' ? req.body.password : undefined,
+        cookiesInput: typeof req.body?.cookiesInput === 'string' ? req.body.cookiesInput : undefined,
+        setActive: req.body?.setActive !== false,
+      });
+      clearFastSearchCache();
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({error: err instanceof Error ? err.message : '保存平台账号失败'});
+    }
+  });
+
+  app.post('/api/platform-accounts/bilibili/qr/start', async (_req, res) => {
+    try {
+      const session = await startBilibiliQrLogin();
+      res.json(session);
+    } catch (err) {
+      res.status(502).json({error: err instanceof Error ? err.message : '生成 B站登录二维码失败'});
+    }
+  });
+
+  app.get('/api/platform-accounts/bilibili/qr/poll', async (req, res) => {
+    try {
+      const key = typeof req.query.key === 'string' ? req.query.key.trim() : '';
+      const label = typeof req.query.label === 'string' ? req.query.label.trim() : undefined;
+      const result = await pollBilibiliQrLogin(key, label);
+      if (result.status === 'success') {
+        clearFastSearchCache();
+      }
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({error: err instanceof Error ? err.message : '轮询 B站扫码状态失败'});
+    }
+  });
+
+  app.post('/api/platform-accounts/:id/activate', (req, res) => {
+    try {
+      const result = activatePlatformAccount(req.params.id);
+      clearFastSearchCache();
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({error: err instanceof Error ? err.message : '切换账号失败'});
+    }
+  });
+
+  app.post('/api/platform-accounts/:id/verify', async (req, res) => {
+    try {
+      const result = await verifyPlatformAccount(req.params.id);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({error: err instanceof Error ? err.message : '校验账号失败'});
+    }
+  });
+
+  app.delete('/api/platform-accounts/:id', (req, res) => {
+    try {
+      const result = deletePlatformAccount(req.params.id);
+      clearFastSearchCache();
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({error: err instanceof Error ? err.message : '删除账号失败'});
+    }
+  });
+
+  // 6.7 Google OAuth YouTube Private Playlists Sync (Bearer token passed per request, never persisted)
+  app.get('/api/youtube/my-playlists', async (req, res) => {
+    const token = extractBearerToken(req.headers.authorization);
+    if (!token) {
+      res.status(401).json({error: '请先使用 Google 账号登录并授予 YouTube 访问权限', code: 'UNAUTHORIZED'});
+      return;
+    }
+    try {
+      const data = await fetchMyYouTubePlaylists(token);
+      res.json(data);
+    } catch (err) {
+      if (err instanceof YouTubeApiError) {
+        res.status(err.status).json({error: err.message, code: err.code});
+        return;
+      }
+      res.status(500).json({error: err instanceof Error ? err.message : '读取 YouTube 私人歌单失败'});
+    }
+  });
+
+  app.get('/api/youtube/playlist-items', async (req, res) => {
+    const token = extractBearerToken(req.headers.authorization);
+    if (!token) {
+      res.status(401).json({error: '请先使用 Google 账号登录并授予 YouTube 访问权限', code: 'UNAUTHORIZED'});
+      return;
+    }
+    const playlistId = typeof req.query.playlistId === 'string' ? req.query.playlistId.trim() : '';
+    if (!playlistId) {
+      res.status(400).json({error: '缺少 playlistId 参数', code: 'MISSING_PLAYLIST_ID'});
+      return;
+    }
+    try {
+      const detail = await fetchMyYouTubePlaylistDetail(token, playlistId);
+      res.json({detail});
+    } catch (err) {
+      if (err instanceof YouTubeApiError) {
+        res.status(err.status).json({error: err.message, code: err.code});
+        return;
+      }
+      res.status(500).json({error: err instanceof Error ? err.message : '读取 YouTube 歌单曲目失败'});
+    }
   });
 
   app.get('/api/cover/server/:id', (req, res) => {
@@ -660,6 +844,29 @@ async function startServer() {
     target.updatedAt = Date.now();
     saveDb(db);
     res.json({playlist: target, playlists: db.playlists});
+  });
+
+  app.post('/api/playlists/:id/entries', (req, res) => {
+    try {
+      const result = addEntryToPlaylist(req.params.id, {
+        keyword: typeof req.body?.keyword === 'string' ? req.body.keyword : '',
+        title: typeof req.body?.title === 'string' ? req.body.title : undefined,
+        artist: typeof req.body?.artist === 'string' ? req.body.artist : undefined,
+        sourceUrl: typeof req.body?.sourceUrl === 'string' ? req.body.sourceUrl : undefined,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({error: err instanceof Error ? err.message : '添加歌曲到歌单失败'});
+    }
+  });
+
+  app.delete('/api/playlists/:id/entries/:entryId', (req, res) => {
+    try {
+      const result = deletePlaylistEntry(req.params.id, req.params.entryId);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({error: err instanceof Error ? err.message : '移除待抓取曲目失败'});
+    }
   });
 
   const ALLOWED_SEARCH_PLATFORMS = new Set<ExternalPlaylistSearchPlatform>([

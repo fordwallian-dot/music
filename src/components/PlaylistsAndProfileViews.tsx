@@ -1,4 +1,4 @@
-import React from 'react';
+import React, {useMemo, useState} from 'react';
 import {
   ArrowLeft,
   ChevronRight,
@@ -8,6 +8,7 @@ import {
   HardDriveDownload,
   Heart,
   Info,
+  KeyRound,
   ListMusic,
   Loader2,
   Moon,
@@ -22,6 +23,7 @@ import {
   Square,
   Trash2,
   User,
+  UserCheck,
 } from 'lucide-react';
 import type {
   OfflineTrackRecord,
@@ -100,6 +102,7 @@ export interface PlaylistsViewProps {
   selectedPlaylistCategory: string;
   playlistViewMode: 'categories' | 'detail';
   activePlaylist: Playlist | null;
+  serverTracks: Track[];
   playlistFetchStatus: PlaylistFetchStatus;
   fetchingEntryId: string | null;
   onSelectCategory: (cat: string) => void;
@@ -107,11 +110,15 @@ export interface PlaylistsViewProps {
   onOpenPlaylist: (id: string) => void;
   onOpenCreatePlaylist: () => void;
   onOpenExternalImport: () => void;
+  onOpenYouTubePrivateSync?: () => void;
   onUpdatePlaylistCategory: (playlistId: string, category: string) => void;
   onStartPlaylistFetch: (playlistId: string, includeFailed?: boolean) => void;
   onStartCategoryFetch: (category: string, includeFailed?: boolean) => void;
   onStopPlaylistFetch: () => void;
   onFetchSingleEntry: (playlistId: string, entryId: string) => void;
+  onAddEntryToPlaylist: (playlistId: string, keyword: string) => Promise<void>;
+  onAddTrackToPlaylist: (playlistId: string, track: Track) => Promise<void>;
+  onDeletePlaylistEntry: (playlistId: string, entryId: string) => Promise<void>;
   onSyncPlaylistToWishlist: (playlistId: string) => void;
   onDeletePlaylist: (playlistId: string) => void;
   onRemoveTrackFromPlaylist: (playlistId: string, trackId: string) => Promise<void>;
@@ -137,6 +144,7 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
   selectedPlaylistCategory,
   playlistViewMode,
   activePlaylist,
+  serverTracks,
   playlistFetchStatus,
   fetchingEntryId,
   onSelectCategory,
@@ -144,11 +152,15 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
   onOpenPlaylist,
   onOpenCreatePlaylist,
   onOpenExternalImport,
+  onOpenYouTubePrivateSync,
   onUpdatePlaylistCategory,
   onStartPlaylistFetch,
   onStartCategoryFetch,
   onStopPlaylistFetch,
   onFetchSingleEntry,
+  onAddEntryToPlaylist,
+  onAddTrackToPlaylist,
+  onDeletePlaylistEntry,
   onSyncPlaylistToWishlist,
   onDeletePlaylist,
   onRemoveTrackFromPlaylist,
@@ -156,6 +168,40 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
   renderTrackTableHeader,
   renderTrackList,
 }) => {
+  const [newEntryKeyword, setNewEntryKeyword] = useState('');
+  const [addingEntry, setAddingEntry] = useState(false);
+  const [selectedLibraryTrackId, setSelectedLibraryTrackId] = useState('');
+
+  const addableLibraryTracks = useMemo(() => {
+    if (!activePlaylist) return [];
+    const existing = new Set(activePlaylist.trackIds);
+    return serverTracks.filter((t) => !existing.has(t.id));
+  }, [activePlaylist, serverTracks]);
+
+  const handleSubmitEntry = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activePlaylist || !newEntryKeyword.trim() || addingEntry) return;
+    setAddingEntry(true);
+    try {
+      await onAddEntryToPlaylist(activePlaylist.id, newEntryKeyword.trim());
+      setNewEntryKeyword('');
+    } finally {
+      setAddingEntry(false);
+    }
+  };
+
+  const handleAddExistingLibraryTrack = async () => {
+    if (!activePlaylist || !selectedLibraryTrackId || addingEntry) return;
+    const found = addableLibraryTracks.find((t) => t.id === selectedLibraryTrackId);
+    if (!found) return;
+    setAddingEntry(true);
+    try {
+      await onAddTrackToPlaylist(activePlaylist.id, found);
+      setSelectedLibraryTrackId('');
+    } finally {
+      setAddingEntry(false);
+    }
+  };
   const categoryFilterOptions = ['全部', ...groupedPlaylists.map(([cat]) => cat)];
   const visibleGroups =
     selectedPlaylistCategory === '全部'
@@ -191,6 +237,16 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {onOpenYouTubePrivateSync && (
+            <button
+              type="button"
+              onClick={onOpenYouTubePrivateSync}
+              className="vp-btn vp-btn-outline vp-btn-sm"
+            >
+              <UserCheck className="w-4 h-4 vp-pt" />
+              同步 YouTube 私人歌单
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenExternalImport}
@@ -494,6 +550,67 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
             </div>
           </div>
 
+          {/* 添加歌曲到当前歌单 */}
+          <div className="vp-card p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold vp-t1">添加歌曲到此歌单</span>
+              <span className="text-[11px] vp-t2">
+                输入「歌名 歌手」自动匹配曲库或加入待抓清单，也可直接从服务器曲库选取
+              </span>
+            </div>
+            <div className="flex flex-col lg:flex-row gap-2.5">
+              <form onSubmit={(e) => void handleSubmitEntry(e)} className="flex-1 flex gap-2">
+                <input
+                  type="text"
+                  value={newEntryKeyword}
+                  onChange={(e) => setNewEntryKeyword(e.target.value)}
+                  placeholder="输入要添加的歌名 歌手，如：夜曲 周杰伦"
+                  className="vp-input flex-1 text-xs"
+                  style={{minHeight: '40px'}}
+                />
+                <button
+                  type="submit"
+                  disabled={!newEntryKeyword.trim() || addingEntry}
+                  className="vp-btn vp-btn-primary vp-btn-sm shrink-0"
+                >
+                  {addingEntry ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
+                  <span>加入歌单</span>
+                </button>
+              </form>
+
+              {addableLibraryTracks.length > 0 && (
+                <div className="flex gap-2 shrink-0">
+                  <select
+                    aria-label="从服务器曲库选择歌曲"
+                    value={selectedLibraryTrackId}
+                    onChange={(e) => setSelectedLibraryTrackId(e.target.value)}
+                    className="h-10 max-w-[220px] rounded-2xl px-3 text-xs font-medium focus:outline-none"
+                    style={{
+                      background: 'var(--vp-surface-2)',
+                      border: '1px solid var(--vp-border)',
+                      color: 'var(--vp-text)',
+                    }}
+                  >
+                    <option value="">从服务器曲库快速选歌...</option>
+                    {addableLibraryTracks.slice(0, 80).map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.title} - {t.artist}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={!selectedLibraryTrackId || addingEntry}
+                    onClick={() => void handleAddExistingLibraryTrack()}
+                    className="vp-btn vp-btn-soft vp-btn-sm shrink-0"
+                  >
+                    添加所选
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+
           {/* 已入库可播放曲目 */}
           <div className="space-y-2">
             <h3 className="vp-section-title vp-section-bar">
@@ -566,20 +683,32 @@ export const PlaylistsView: React.FC<PlaylistsViewProps> = ({
                           {entry.error ? ` · ${entry.error}` : ''}
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        disabled={Boolean(fetchingEntryId) || playlistFetchStatus.running}
-                        onClick={() => onFetchSingleEntry(activePlaylist.id, entry.id)}
-                        className="vp-btn vp-btn-soft vp-btn-sm shrink-0"
-                        style={{minHeight: '32px'}}
-                      >
-                        {busy ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <Download className="w-3.5 h-3.5 vp-pt" />
-                        )}
-                        单曲抓取
-                      </button>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={Boolean(fetchingEntryId) || playlistFetchStatus.running}
+                          onClick={() => onFetchSingleEntry(activePlaylist.id, entry.id)}
+                          className="vp-btn vp-btn-soft vp-btn-sm"
+                          style={{minHeight: '32px'}}
+                        >
+                          {busy ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Download className="w-3.5 h-3.5 vp-pt" />
+                          )}
+                          单曲抓取
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy || playlistFetchStatus.running}
+                          onClick={() => void onDeletePlaylistEntry(activePlaylist.id, entry.id)}
+                          aria-label={`移除待抓取曲目 ${entry.title}`}
+                          title="移除该条目"
+                          className="vp-icon-btn w-8 h-8 hover:text-[var(--vp-danger)]"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
                     </div>
                   );
                 })}
@@ -675,6 +804,8 @@ export interface MineViewProps {
   onOpenSleepTimer: () => void;
   onCyclePlayMode: () => void;
   onOpenWishlist: () => void;
+  onOpenPlatformAccounts: () => void;
+  platformAccountsSummary?: string;
   onOpenExternalImport: () => void;
   onOpenScanModal: () => void;
   onOpenPlaylists: () => void;
@@ -697,6 +828,8 @@ export const MineView: React.FC<MineViewProps> = ({
   onOpenSleepTimer,
   onCyclePlayMode,
   onOpenWishlist,
+  onOpenPlatformAccounts,
+  platformAccountsSummary,
   onOpenExternalImport,
   onOpenScanModal,
   onOpenPlaylists,
@@ -772,6 +905,12 @@ export const MineView: React.FC<MineViewProps> = ({
             label="心愿单抓歌"
             value="搜索 · 抓取 · 增量同步"
             onClick={onOpenWishlist}
+          />
+          <SettingRow
+            Icon={KeyRound}
+            label="YouTube / B站账号"
+            value={platformAccountsSummary || '扫码 / Cookie · 多账号切换'}
+            onClick={onOpenPlatformAccounts}
           />
           <SettingRow
             Icon={Globe}

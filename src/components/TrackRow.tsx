@@ -1,5 +1,6 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {
+  Check,
   CheckCircle2,
   Download,
   Heart,
@@ -34,6 +35,9 @@ interface TrackRowProps {
   resolvedCategory?: string;
   categoryOptions?: readonly string[];
   onChangeCategory?: (track: Track, category: string) => void;
+  selectable?: boolean;
+  selected?: boolean;
+  onToggleSelect?: (track: Track) => void;
   /** 窄卡片场景：隐藏桌面端专辑/规格列，给标题留出空间 */
   compact?: boolean;
 }
@@ -80,6 +84,9 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   resolvedCategory,
   categoryOptions,
   onChangeCategory,
+  selectable = false,
+  selected = false,
+  onToggleSelect,
   compact = false,
 }) => {
   const isDownloading = typeof downloadProgress === 'number' && downloadProgress >= 0 && downloadProgress < 100;
@@ -100,9 +107,35 @@ export const TrackRow: React.FC<TrackRowProps> = ({
   return (
     <div
       className={`group flex items-center gap-2 sm:gap-3 px-2 sm:px-3 py-1.5 rounded-2xl transition-colors ${
-        isCurrent ? 'bg-[var(--vp-soft)]' : 'hover:bg-[var(--vp-surface-2)]'
+        selected
+          ? 'bg-[var(--vp-soft)] ring-1 ring-[var(--vp-primary)]/40'
+          : isCurrent
+            ? 'bg-[var(--vp-soft)]'
+            : 'hover:bg-[var(--vp-surface-2)]'
       }`}
     >
+      {selectable && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleSelect?.(track);
+          }}
+          aria-label={selected ? `取消选择 ${track.title}` : `选择 ${track.title}`}
+          className="w-7 min-h-[44px] flex items-center justify-center shrink-0 cursor-pointer"
+        >
+          <span
+            className="w-4 h-4 rounded flex items-center justify-center transition-colors"
+            style={
+              selected
+                ? {background: 'var(--vp-primary)', border: '1px solid var(--vp-primary)', color: '#fff'}
+                : {border: '1px solid var(--vp-text-3)', background: 'transparent'}
+            }
+          >
+            {selected && <Check className="w-3 h-3 stroke-[3]" />}
+          </span>
+        </button>
+      )}
       {/* 桌面端序号 / 播放状态 */}
       <button
         type="button"
@@ -330,7 +363,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
                     setMenuOpen(false);
                     onToggleLike(track);
                   }}
-                  className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left text-[var(--vp-text)] hover:bg-[var(--vp-surface-2)] cursor-pointer ${compact ? '' : 'sm:hidden'}"
+                  className={`w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left text-[var(--vp-text)] hover:bg-[var(--vp-surface-2)] cursor-pointer ${compact ? '' : 'sm:hidden'}`}
                 >
                   <Heart className={`w-4 h-4 vp-pt ${isLiked ? 'fill-current' : ''}`} />
                   <span>{isLiked ? '取消喜欢' : '喜欢'}</span>
@@ -341,7 +374,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
                     setMenuOpen(false);
                     onAddToPlaylist(track);
                   }}
-                  className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left text-[var(--vp-text)] hover:bg-[var(--vp-surface-2)] cursor-pointer ${compact ? '' : 'sm:hidden'}"
+                  className={`w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left text-[var(--vp-text)] hover:bg-[var(--vp-surface-2)] cursor-pointer ${compact ? '' : 'sm:hidden'}`}
                 >
                   <ListPlus className="w-4 h-4 vp-t3" />
                   <span>添加到歌单</span>
@@ -353,7 +386,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
                       setMenuOpen(false);
                       onDownloadOffline(track);
                     }}
-                    className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left text-[var(--vp-text)] hover:bg-[var(--vp-surface-2)] cursor-pointer ${compact ? '' : 'sm:hidden'}"
+                    className={`w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left text-[var(--vp-text)] hover:bg-[var(--vp-surface-2)] cursor-pointer ${compact ? '' : 'sm:hidden'}`}
                   >
                     <Download className="w-4 h-4 vp-t3" />
                     <span>离线缓存</span>
@@ -366,7 +399,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
                       setMenuOpen(false);
                       onRemoveFromView(track);
                     }}
-                    className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left text-[var(--vp-danger)] hover:bg-[var(--vp-surface-2)] cursor-pointer ${compact ? '' : 'sm:hidden'}"
+                    className={`w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left text-[var(--vp-danger)] hover:bg-[var(--vp-surface-2)] cursor-pointer ${compact ? '' : 'sm:hidden'}`}
                   >
                     <Trash2 className="w-4 h-4" />
                     <span>{removeLabel}</span>

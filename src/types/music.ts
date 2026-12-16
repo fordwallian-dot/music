@@ -81,6 +81,7 @@ export interface PlaylistImportEntry {
   duration?: number;
   status: 'pending' | 'downloaded' | 'failed';
   matchedTrackId?: string;
+  sourceUrl?: string;
   error?: string;
 }
 
@@ -125,6 +126,7 @@ export interface ExternalPlaylistTrackDraft {
   album?: string;
   duration?: number;
   keyword: string;
+  sourceUrl?: string;
 }
 
 export interface ExternalPlaylistDetail {
@@ -161,9 +163,31 @@ export interface WishlistCandidate {
   index: number;
   source: string;
   title: string;
+  artist?: string;
   format: string;
   size: string;
   duration: string;
+  url?: string;
+  candidateKey?: string;
+}
+
+export type PlatformAccountType = 'bilibili' | 'youtube';
+
+export interface PlatformAccountPublic {
+  id: string;
+  platform: PlatformAccountType;
+  label: string;
+  username: string;
+  hasPassword: boolean;
+  authMethod: 'qrcode' | 'cookie' | 'credentials';
+  cookieCount: number;
+  domains: string[];
+  isActive: boolean;
+  lastVerifiedOk?: boolean;
+  lastVerifiedMessage?: string;
+  lastVerifiedAt?: number;
+  createdAt: number;
+  updatedAt: number;
 }
 
 export interface OfflineTrackRecord {

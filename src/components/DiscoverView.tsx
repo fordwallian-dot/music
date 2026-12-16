@@ -97,7 +97,7 @@ export interface DiscoverViewProps {
   netSearchError: string | null;
   fetchingPlayKeyword: string | null;
   onSearchNetCandidates: (q: string) => void;
-  onFetchAndPlayKeyword: (kw: string) => void;
+  onFetchAndPlayKeyword: (kw: string, candidate?: WishlistCandidate) => void;
   onAddKeywordToWishlist: (kw: string) => void;
   onClearNetSearch: () => void;
   onOpenMobileSearch: () => void;
@@ -967,7 +967,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                       <button
                         type="button"
                         disabled={Boolean(fetchingPlayKeyword)}
-                        onClick={() => onFetchAndPlayKeyword(kw)}
+                        onClick={() => onFetchAndPlayKeyword(kw, cand)}
                         className="vp-btn vp-btn-primary vp-btn-sm shrink-0"
                         style={{minHeight: '32px'}}
                       >

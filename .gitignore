@@ -21,3 +21,6 @@ __pycache__/
 # cookie credentials (tracked: README only)
 deploy/cookies/*
 !deploy/cookies/README.md
+
+# temporary chat image attachments
+public/assets/aistudio/

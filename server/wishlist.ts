@@ -1,9 +1,16 @@
-import {execFile, spawn} from 'child_process';
+import {execFile} from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import {promisify} from 'util';
 import type {Track} from '../src/types/music.ts';
-import {getServerLibraryTracks, MUSIC_DIR, scanServerLibrary} from './storage.ts';
+import {fastFetchSingleTrack, fastSearchMusicCandidates} from './fastMusicFetch.ts';
+import {getActiveCookieDir} from './platformAccounts.ts';
+import {
+  getServerLibraryTracks,
+  MUSIC_DIR,
+  readFetchManifest,
+  scanServerLibrary,
+} from './storage.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -24,14 +31,6 @@ function getFetchBin(): string {
   ]);
 }
 
-function getSyncBin(): string {
-  return resolveFirstExisting([
-    process.env.SYNC_BIN,
-    '/opt/vinypulse/deploy/sync-music.sh',
-    path.resolve(process.cwd(), 'deploy', 'sync-music.sh'),
-  ]);
-}
-
 function getPythonBin(): string {
   if (process.env.FETCH_PYTHON && fs.existsSync(process.env.FETCH_PYTHON)) {
     return process.env.FETCH_PYTHON;
@@ -44,7 +43,7 @@ function getPythonBin(): string {
 }
 
 const MAX_LOG_LINES = 200;
-const SEARCH_CACHE_TTL_MS = 60_000;
+const SYNC_CONCURRENCY = 3;
 
 export interface WishlistItem {
   keyword: string;
@@ -55,9 +54,12 @@ export interface WishlistCandidate {
   index: number;
   source: string;
   title: string;
+  artist?: string;
   format: string;
   size: string;
   duration: string;
+  url?: string;
+  candidateKey?: string;
 }
 
 export interface WishlistSearchResult {
@@ -87,8 +89,7 @@ const syncState: SyncStatus = {
   logs: [],
 };
 
-const searchCache = new Map<string, {expiresAt: number; result: WishlistSearchResult}>();
-let singleFetchInFlight = false;
+const inFlightKeywords = new Set<string>();
 
 export function getWishlistPath(): string {
   return path.join(MUSIC_DIR, 'wishlist.txt');
@@ -195,77 +196,39 @@ export async function searchWishlistCandidates(rawKeyword: string): Promise<Wish
     throw new Error('请输入搜索关键词');
   }
 
-  const cacheKey = keyword.toLowerCase();
-  const cached = searchCache.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.result;
+  // 1. Fast concurrent Node-native search (Kuwo + Bilibili + YouTube + Audius)
+  const fastResult = await fastSearchMusicCandidates(keyword);
+  if (fastResult.candidates.length > 0) {
+    return fastResult;
   }
 
+  // 2. Optional fallback to Python fetch-music.py if available on host
   const fetchBin = getFetchBin();
   if (!fetchBin || !fs.existsSync(fetchBin)) {
-    throw new Error(`未找到抓歌脚本: ${fetchBin || 'deploy/fetch-music.py'}`);
+    return fastResult;
   }
+
   const pythonBin = getPythonBin();
-
-  let stdout = '';
-  let stderr = '';
-  let exitCode = 0;
-
+  const cookieDir = getActiveCookieDir();
   try {
-    const execRes = await execFileAsync(pythonBin, [fetchBin, '-k', keyword, '-o', MUSIC_DIR, '-l'], {
-      timeout: 30000,
-      maxBuffer: 2 * 1024 * 1024,
-      env: {...process.env, PYTHONUNBUFFERED: '1'},
-    });
-    stdout = execRes.stdout || '';
-    stderr = execRes.stderr || '';
-  } catch (rawErr) {
-    const err = rawErr as {
-      code?: number | string;
-      killed?: boolean;
-      signal?: string;
-      stdout?: string;
-      stderr?: string;
-      message?: string;
-    };
-    stdout = err.stdout || '';
-    stderr = err.stderr || '';
-    exitCode = typeof err.code === 'number' ? err.code : 1;
-
-    if (err.killed || err.signal === 'SIGTERM') {
-      throw new Error('音源响应超时（已限制 30 秒），请稍后重试或简化关键词');
+    const execRes = await execFileAsync(
+      pythonBin,
+      [fetchBin, '-k', keyword, '-o', MUSIC_DIR, '--cookies', cookieDir, '-l'],
+      {
+        timeout: 20000,
+        maxBuffer: 2 * 1024 * 1024,
+        env: {...process.env, PYTHONUNBUFFERED: '1'},
+      }
+    );
+    const {candidates, lines} = parseCandidatesFromOutput(execRes.stdout || '', execRes.stderr || '');
+    if (candidates.length > 0) {
+      return {keyword, candidates, logs: lines.slice(-30)};
     }
-
-    // 3 = 无候选，5 = 关键词未命中相关性门槛：属于正常"无结果"而非程序崩溃
-    if (exitCode !== 3 && exitCode !== 5) {
-      const hint =
-        stderr
-          .split(/\r?\n/)
-          .map((l) => l.trim())
-          .filter(Boolean)
-          .slice(-2)
-          .join(' ') || err.message || '抓歌检索失败';
-      throw new Error(hint);
-    }
+  } catch {
+    // Ignore python fallback failure if fast search already ran
   }
 
-  const {candidates, lines} = parseCandidatesFromOutput(stdout, stderr);
-  let message: string | undefined;
-  if (candidates.length === 0) {
-    message =
-      exitCode === 5
-        ? '搜索到的音源与关键词匹配度不足，建议换用「歌名 歌手」格式重试'
-        : '暂未搜到可用音源，可尝试精简关键词或直接加入心愿单稍后同步';
-  }
-
-  const result: WishlistSearchResult = {
-    keyword,
-    candidates,
-    logs: lines.slice(-30),
-    message,
-  };
-  searchCache.set(cacheKey, {expiresAt: Date.now() + SEARCH_CACHE_TTL_MS, result});
-  return result;
+  return fastResult;
 }
 
 function findBestTrackForKeyword(tracks: Track[], keyword: string, beforeIds?: Set<string>): Track | undefined {
@@ -294,7 +257,11 @@ function findBestTrackForKeyword(tracks: Track[], keyword: string, beforeIds?: S
   return bestScore > 0 ? best : newTracks[0];
 }
 
-export async function fetchSingleWishlistTrack(rawKeyword: string, force = false): Promise<{
+export async function fetchSingleWishlistTrack(
+  rawKeyword: string,
+  force = false,
+  candidateHint?: {source?: string; url?: string; title?: string; artist?: string; coverUrl?: string}
+): Promise<{
   ok: boolean;
   keyword: string;
   skippedExisting: boolean;
@@ -307,106 +274,100 @@ export async function fetchSingleWishlistTrack(rawKeyword: string, force = false
   if (!keyword) {
     throw new Error('请输入「歌名 歌手」关键词');
   }
-  if (syncState.running || singleFetchInFlight) {
-    throw new Error('当前已有抓歌任务正在运行，请稍候完成后再试');
+  const lockKey = keyword.toLowerCase();
+  if (inFlightKeywords.has(lockKey)) {
+    throw new Error(`「${keyword}」正在抓取中，请稍候`);
   }
 
-  const fetchBin = getFetchBin();
-  if (!fetchBin || !fs.existsSync(fetchBin)) {
-    throw new Error(`未找到抓歌脚本: ${fetchBin || 'deploy/fetch-music.py'}`);
-  }
-  const pythonBin = getPythonBin();
-  fs.mkdirSync(MUSIC_DIR, {recursive: true});
-
-  const beforeIds = new Set(getServerLibraryTracks().map((t) => t.id));
-  singleFetchInFlight = true;
+  inFlightKeywords.add(lockKey);
   try {
-    const args = [fetchBin, '-k', keyword, '-o', MUSIC_DIR];
-    if (force) args.push('--force');
-
-    let stdout = '';
-    let stderr = '';
-    try {
-      const res = await execFileAsync(pythonBin, args, {
-        timeout: 120000,
-        maxBuffer: 4 * 1024 * 1024,
-        env: {...process.env, PYTHONUNBUFFERED: '1'},
-      });
-      stdout = res.stdout || '';
-      stderr = res.stderr || '';
-    } catch (rawErr) {
-      const err = rawErr as {
-        code?: number;
-        killed?: boolean;
-        stdout?: string;
-        stderr?: string;
-        message?: string;
+    // 1. Fast Node-native direct fetch (0 Python startup overhead, instant single-file indexing)
+    const fastRes = await fastFetchSingleTrack(keyword, {force, candidate: candidateHint});
+    if (fastRes.ok) {
+      return {
+        ok: true,
+        keyword: fastRes.keyword,
+        skippedExisting: fastRes.skippedExisting,
+        message: fastRes.message,
+        logs: fastRes.logs,
+        tracks: fastRes.tracks,
+        matchedTrack: fastRes.matchedTrack,
       };
-      stdout = err.stdout || '';
-      stderr = err.stderr || '';
-      const combinedLogs = `${stdout}\n${stderr}`
-        .split(/\r?\n/)
-        .map((l) => l.trimEnd())
-        .filter(Boolean)
-        .slice(-25);
+    }
 
-      if (err.killed) {
-        return {
-          ok: false,
-          keyword,
-          skippedExisting: false,
-          message: '单曲抓取超时（超过 120 秒），请稍后重试或改用后台同步',
-          logs: combinedLogs,
-          tracks: [],
-        };
-      }
-      const errLine =
-        stderr
-          .split(/\r?\n/)
-          .map((l) => l.trim())
-          .filter(Boolean)
-          .slice(-1)[0] || err.message || '抓取失败';
+    // 2. Fallback to Python fetch-music.py if available on host
+    const fetchBin = getFetchBin();
+    if (!fastRes.fallbackToPython || !fetchBin || !fs.existsSync(fetchBin)) {
       return {
         ok: false,
         keyword,
         skippedExisting: false,
-        message: errLine.replace(/^\[fetch\]\s*/, ''),
-        logs: combinedLogs,
-        tracks: [],
+        message: fastRes.message,
+        logs: fastRes.logs,
+        tracks: fastRes.tracks,
       };
     }
 
-    const logs = `${stdout}\n${stderr}`
-      .split(/\r?\n/)
-      .map((l) => l.trimEnd())
-      .filter(Boolean)
-      .slice(-25);
-    const skippedExisting = logs.some((l) => l.includes('已存在，跳过') || l.includes('已存在（按文件名匹配）'));
-    const tracks = await scanServerLibrary();
-    const matchedTrack = findBestTrackForKeyword(tracks, keyword, beforeIds);
-    return {
-      ok: true,
-      keyword,
-      skippedExisting,
-      message: skippedExisting ? `曲库中已存在「${keyword}」，已自动刷新索引` : `「${keyword}」抓取完成并已入库`,
-      logs,
-      tracks,
-      matchedTrack,
-    };
+    const pythonBin = getPythonBin();
+    const cookieDir = getActiveCookieDir();
+    fs.mkdirSync(MUSIC_DIR, {recursive: true});
+    const beforeIds = new Set(getServerLibraryTracks().map((t) => t.id));
+    const args = [fetchBin, '-k', keyword, '-o', MUSIC_DIR, '--cookies', cookieDir];
+    if (force) args.push('--force');
+
+    try {
+      const res = await execFileAsync(pythonBin, args, {
+        timeout: 90000,
+        maxBuffer: 4 * 1024 * 1024,
+        env: {...process.env, PYTHONUNBUFFERED: '1'},
+      });
+      const logs = `${res.stdout || ''}\n${res.stderr || ''}`
+        .split(/\r?\n/)
+        .map((l) => l.trimEnd())
+        .filter(Boolean)
+        .slice(-25);
+      const skippedExisting = logs.some(
+        (l) => l.includes('已存在，跳过') || l.includes('已存在（按文件名匹配）')
+      );
+      const tracks = await scanServerLibrary();
+      const matchedTrack = findBestTrackForKeyword(tracks, keyword, beforeIds);
+      return {
+        ok: true,
+        keyword,
+        skippedExisting,
+        message: skippedExisting ? `曲库中已存在「${keyword}」，已自动刷新索引` : `「${keyword}」抓取完成并已入库`,
+        logs: [...fastRes.logs, ...logs].slice(-30),
+        tracks,
+        matchedTrack,
+      };
+    } catch (rawErr) {
+      const err = rawErr as {stderr?: string; message?: string};
+      const stderrTail = (err.stderr || '')
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .slice(-1)[0];
+      const noPythonDeps = stderrTail && /ModuleNotFoundError|No module named/i.test(stderrTail);
+      return {
+        ok: false,
+        keyword,
+        skippedExisting: false,
+        message: noPythonDeps ? fastRes.message : stderrTail?.replace(/^\[fetch\]\s*/, '') || fastRes.message,
+        logs: fastRes.logs,
+        tracks: getServerLibraryTracks(),
+      };
+    }
   } finally {
-    singleFetchInFlight = false;
+    inFlightKeywords.delete(lockKey);
   }
 }
 
-function appendSyncLogs(chunk: string) {
-  const lines = chunk.replace(/\r/g, '\n').split('\n');
-  for (const line of lines) {
-    const trimmed = line.trimEnd();
-    if (!trimmed) continue;
-    syncState.logs.push(trimmed);
-    if (syncState.logs.length > MAX_LOG_LINES) {
-      syncState.logs.shift();
-    }
+function appendSyncLogs(line: string) {
+  const trimmed = line.trimEnd();
+  if (!trimmed) return;
+  syncState.logs.push(trimmed);
+  if (syncState.logs.length > MAX_LOG_LINES) {
+    syncState.logs.shift();
   }
 }
 
@@ -417,6 +378,23 @@ export function getWishlistSyncStatus(): SyncStatus {
   };
 }
 
+function isKeywordAlreadyInLibrary(keyword: string, tracks: Track[], manifest: Record<string, {file?: string}>): boolean {
+  const rec = manifest[keyword];
+  if (rec?.file && fs.existsSync(path.join(MUSIC_DIR, rec.file))) {
+    return true;
+  }
+  const tokens = keyword
+    .toLowerCase()
+    .split(/[\s;,，、|*/\\]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (tokens.length === 0) return false;
+  return tracks.some((t) => {
+    const hay = `${t.title || ''} ${t.artist || ''} ${t.sourceId || ''}`.toLowerCase();
+    return tokens.every((tok) => hay.includes(tok));
+  });
+}
+
 export function startWishlistSync(options: {all?: boolean} = {}): {
   started: boolean;
   status: SyncStatus;
@@ -424,16 +402,9 @@ export function startWishlistSync(options: {all?: boolean} = {}): {
   if (syncState.running) {
     return {started: false, status: getWishlistSyncStatus()};
   }
-  const syncBin = getSyncBin();
-  if (!syncBin || !fs.existsSync(syncBin)) {
-    throw new Error(`未找到同步脚本: ${syncBin || 'deploy/sync-music.sh'}`);
-  }
-  const fetchBin = getFetchBin();
 
-  // 默认增量：脚本内部先离线比对清单，跳过已下载的曲目，只抓新增。
-  // 传 all=true 则忽略已下载记录全部重抓（覆盖原文件）。
   const mode: SyncMode = options.all ? 'all' : 'incremental';
-  const args = mode === 'all' ? ['--all'] : ['--incremental'];
+  const items = readWishlist().items;
 
   syncState.running = true;
   syncState.mode = mode;
@@ -441,36 +412,81 @@ export function startWishlistSync(options: {all?: boolean} = {}): {
   syncState.finishedAt = null;
   syncState.exitCode = null;
   syncState.logs = [
-    `[${new Date().toLocaleTimeString()}] 开始执行同步任务（${mode === 'all' ? '全部重抓' : '增量：只抓新增'}）...`,
+    `[${new Date().toLocaleTimeString()}] 启动高速并发同步（${SYNC_CONCURRENCY} 线程 · ${
+      mode === 'all' ? '全部重抓' : '增量：只抓新增'
+    }，共 ${items.length} 首）`,
   ];
 
-  const child = spawn(syncBin, args, {
-    env: {
-      ...process.env,
-      MUSIC_DIR,
-      FETCH_BIN: fetchBin,
-      SYNC_ALL: mode === 'all' ? '1' : '0',
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  void (async () => {
+    let added = 0;
+    let skipped = 0;
+    let failed = 0;
 
-  child.stdout.on('data', (buf: Buffer) => appendSyncLogs(buf.toString('utf-8')));
-  child.stderr.on('data', (buf: Buffer) => appendSyncLogs(buf.toString('utf-8')));
+    try {
+      const currentTracks = getServerLibraryTracks();
+      const manifest = readFetchManifest();
+      const pending: string[] = [];
 
-  child.on('error', (err) => {
-    appendSyncLogs(`执行失败: ${err.message}`);
-    syncState.running = false;
-    syncState.finishedAt = Date.now();
-    syncState.exitCode = 1;
-  });
+      for (const item of items) {
+        if (mode === 'incremental' && isKeywordAlreadyInLibrary(item.keyword, currentTracks, manifest)) {
+          skipped += 1;
+        } else {
+          pending.push(item.keyword);
+        }
+      }
 
-  child.on('close', (code) => {
-    syncState.running = false;
-    syncState.finishedAt = Date.now();
-    syncState.exitCode = code ?? 0;
-    appendSyncLogs(`[${new Date().toLocaleTimeString()}] 同步结束 (exit=${syncState.exitCode})`);
-    void scanServerLibrary().catch(() => {});
-  });
+      if (skipped > 0) {
+        appendSyncLogs(`[${new Date().toLocaleTimeString()}] 离线比对完成：已存在 ${skipped} 首直接跳过，待抓 ${pending.length} 首`);
+      }
+
+      let cursor = 0;
+      const runWorker = async () => {
+        while (cursor < pending.length) {
+          const idx = cursor++;
+          const kw = pending[idx];
+          appendSyncLogs(`[${new Date().toLocaleTimeString()}] 处理: ${kw}`);
+          try {
+            let res = await fetchSingleWishlistTrack(kw, mode === 'all');
+            if (!res.ok) {
+              // Brief retry once on transient upstream glitch
+              await new Promise((r) => setTimeout(r, 800));
+              res = await fetchSingleWishlistTrack(kw, mode === 'all');
+            }
+            if (res.ok) {
+              if (res.skippedExisting) {
+                skipped += 1;
+                appendSyncLogs(`   ↳ 跳过（已存在）: ${kw}`);
+              } else {
+                added += 1;
+                appendSyncLogs(`   ↳ 完成: ${res.message}`);
+              }
+            } else {
+              failed += 1;
+              appendSyncLogs(`   ↳ 失败: ${kw} (${res.message})`);
+            }
+          } catch (err) {
+            failed += 1;
+            appendSyncLogs(`   ↳ 失败: ${kw} (${err instanceof Error ? err.message : '异常'})`);
+          }
+        }
+      };
+
+      const workerCount = Math.min(SYNC_CONCURRENCY, Math.max(1, pending.length));
+      await Promise.all(Array.from({length: workerCount}, () => runWorker()));
+
+      await scanServerLibrary().catch(() => {});
+      syncState.exitCode = failed > 0 && added === 0 ? 1 : 0;
+      appendSyncLogs(
+        `[${new Date().toLocaleTimeString()}] 本轮结束: 新增 ${added} 首，跳过 ${skipped} 首，失败 ${failed} 首`
+      );
+    } catch (err) {
+      syncState.exitCode = 1;
+      appendSyncLogs(`同步异常: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      syncState.running = false;
+      syncState.finishedAt = Date.now();
+    }
+  })();
 
   return {started: true, status: getWishlistSyncStatus()};
 }

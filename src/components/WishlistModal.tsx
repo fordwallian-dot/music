@@ -3,28 +3,23 @@ import {
   CheckCircle2,
   Circle,
   Download,
+  KeyRound,
   ListMusic,
   Loader2,
+  Play,
   Plus,
   RefreshCw,
   Rocket,
   Search,
+  Server,
   Trash2,
   X,
 } from 'lucide-react';
+import type {Track, WishlistCandidate} from '../types/music';
 
 interface WishlistItem {
   keyword: string;
   line: number;
-}
-
-interface WishlistCandidate {
-  index: number;
-  source: string;
-  title: string;
-  format: string;
-  size: string;
-  duration: string;
 }
 
 interface SyncStatus {
@@ -38,17 +33,29 @@ interface SyncStatus {
 
 interface WishlistModalProps {
   open: boolean;
+  serverTracks?: Track[];
   onClose: () => void;
   onSyncComplete: () => Promise<void> | void;
+  onPlayTrack?: (track: Track) => void;
+  onRequestDeleteServerTrack?: (track: Track) => void;
+  onOpenPlatformAccounts?: () => void;
+  platformAccountsSummary?: string;
   onToast?: (msg: string) => void;
 }
 
 export const WishlistModal: React.FC<WishlistModalProps> = ({
   open,
+  serverTracks = [],
   onClose,
   onSyncComplete,
+  onPlayTrack,
+  onRequestDeleteServerTrack,
+  onOpenPlatformAccounts,
+  platformAccountsSummary,
   onToast,
 }) => {
+  const [modalTab, setModalTab] = useState<'wishlist' | 'fetched'>('wishlist');
+  const [libraryFilterText, setLibraryFilterText] = useState('');
   const [keyword, setKeyword] = useState('');
   const [items, setItems] = useState<WishlistItem[]>([]);
   const [wishlistPath, setWishlistPath] = useState('/var/www/music/wishlist.txt');
@@ -75,6 +82,16 @@ export const WishlistModal: React.FC<WishlistModalProps> = ({
   });
   const wasRunningRef = useRef(false);
   const logBoxRef = useRef<HTMLDivElement | null>(null);
+  const onSyncCompleteRef = useRef(onSyncComplete);
+  const onToastRef = useRef(onToast);
+
+  useEffect(() => {
+    onSyncCompleteRef.current = onSyncComplete;
+  }, [onSyncComplete]);
+
+  useEffect(() => {
+    onToastRef.current = onToast;
+  }, [onToast]);
 
   const fetchWishlist = useCallback(async () => {
     setLoadingList(true);
@@ -98,15 +115,15 @@ export const WishlistModal: React.FC<WishlistModalProps> = ({
       setSyncStatus(data);
       if (wasRunningRef.current && !data.running) {
         wasRunningRef.current = false;
-        await onSyncComplete();
-        onToast?.(data.exitCode === 0 ? '曲库同步完成' : '同步任务已结束');
+        await onSyncCompleteRef.current();
+        onToastRef.current?.(data.exitCode === 0 ? '曲库同步完成' : '同步任务已结束');
       } else if (data.running) {
         wasRunningRef.current = true;
       }
     } catch {
       // ignore transient poll errors
     }
-  }, [onSyncComplete, onToast]);
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -157,6 +174,30 @@ export const WishlistModal: React.FC<WishlistModalProps> = ({
     const phaseIndex = finished ? 2 : syncStatus.running ? (processed > 0 ? 1 : 0) : -1;
     return {processed, total, added, skipped, failed, finished, pct, currentKeyword, phaseIndex, hasData: logs.length > 0 || syncStatus.running};
   }, [syncStatus, items.length]);
+
+  const matchTrackForKeyword = useCallback(
+    (kw: string): Track | undefined => {
+      const tokens = kw
+        .toLowerCase()
+        .split(/\s+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (tokens.length === 0) return undefined;
+      return serverTracks.find((t) => {
+        const hay = `${t.title} ${t.artist} ${t.sourceId}`.toLowerCase();
+        return tokens.every((tok) => hay.includes(tok));
+      });
+    },
+    [serverTracks]
+  );
+
+  const filteredServerTracks = useMemo(() => {
+    const q = libraryFilterText.trim().toLowerCase();
+    if (!q) return serverTracks;
+    return serverTracks.filter((t) =>
+      `${t.title} ${t.artist} ${t.album} ${t.sourceId}`.toLowerCase().includes(q)
+    );
+  }, [serverTracks, libraryFilterText]);
 
   if (!open) return null;
 
@@ -226,7 +267,7 @@ export const WishlistModal: React.FC<WishlistModalProps> = ({
     }
   };
 
-  const handleFetchOne = async (targetKeyword: string) => {
+  const handleFetchOne = async (targetKeyword: string, candidate?: WishlistCandidate) => {
     const q = targetKeyword.trim();
     if (!q || fetchingKeyword || syncStatus.running) return;
     setFetchingKeyword(q);
@@ -234,7 +275,17 @@ export const WishlistModal: React.FC<WishlistModalProps> = ({
       const res = await fetch('/api/wishlist/fetch-one', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({keyword: q}),
+        body: JSON.stringify({
+          keyword: q,
+          candidate: candidate
+            ? {
+                source: candidate.source,
+                url: candidate.url,
+                title: candidate.title,
+                artist: candidate.artist,
+              }
+            : undefined,
+        }),
       });
       const data = await res.json();
       if (!res.ok || !data.ok) {
@@ -272,7 +323,7 @@ export const WishlistModal: React.FC<WishlistModalProps> = ({
       wasRunningRef.current = true;
       setSyncStatus(data.status);
       setShowLogs(true);
-      onToast?.(all ? '已启动全部重抓（忽略已下载，较慢）' : '已启动增量同步（只抓新增）');
+      onToast?.(all ? '已启动全部重抓（并发重新抓取覆盖）' : '已启动高速增量同步（只抓新增）');
     } catch {
       onToast?.('启动同步失败');
     }
@@ -346,6 +397,112 @@ export const WishlistModal: React.FC<WishlistModalProps> = ({
 
         {/* 内容 */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
+          {/* 顶部模式切换：心愿单抓歌 / 已入库服务器曲目 */}
+          <div
+            className="inline-flex items-center gap-1 p-1 rounded-2xl"
+            style={{background: 'var(--vp-surface-2)', border: '1px solid var(--vp-border)'}}
+          >
+            <button
+              type="button"
+              onClick={() => setModalTab('wishlist')}
+              className={`min-h-[34px] inline-flex items-center gap-1.5 px-3.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+                modalTab === 'wishlist' ? 'text-white shadow-sm' : 'vp-t2 hover:vp-t1'
+              }`}
+              style={modalTab === 'wishlist' ? {background: 'var(--vp-btn-grad)'} : undefined}
+            >
+              <ListMusic className="w-3.5 h-3.5" />
+              <span>抓歌清单 ({items.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setModalTab('fetched')}
+              className={`min-h-[34px] inline-flex items-center gap-1.5 px-3.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+                modalTab === 'fetched' ? 'text-white shadow-sm' : 'vp-t2 hover:vp-t1'
+              }`}
+              style={modalTab === 'fetched' ? {background: 'var(--vp-btn-grad)'} : undefined}
+            >
+              <Server className="w-3.5 h-3.5" />
+              <span>已入库服务器曲库 ({serverTracks.length})</span>
+            </button>
+          </div>
+
+          {modalTab === 'fetched' ? (
+            <div className="space-y-3">
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={libraryFilterText}
+                  onChange={(e) => setLibraryFilterText(e.target.value)}
+                  placeholder="筛选已抓取或服务器曲库中的歌曲、歌手..."
+                  className="vp-input flex-1 rounded-full px-4 text-xs"
+                  style={{minHeight: '40px'}}
+                />
+                <button
+                  type="button"
+                  onClick={() => void onSyncComplete()}
+                  className="vp-btn vp-btn-soft vp-btn-sm shrink-0"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>刷新</span>
+                </button>
+              </div>
+              {filteredServerTracks.length === 0 ? (
+                <div
+                  className="rounded-2xl p-8 text-center text-xs vp-t2"
+                  style={{background: 'var(--vp-surface-2)'}}
+                >
+                  {serverTracks.length === 0
+                    ? '当前服务器曲库为空，请在左侧「抓歌清单」搜索并抓取歌曲。'
+                    : '未找到匹配的已入库歌曲。'}
+                </div>
+              ) : (
+                <div
+                  className="rounded-2xl divide-y border border-[var(--vp-border)] max-h-[46vh] overflow-y-auto"
+                  style={{background: 'var(--vp-surface)', borderColor: 'var(--vp-border)'}}
+                >
+                  {filteredServerTracks.map((track) => (
+                    <div
+                      key={track.id}
+                      className="flex items-center justify-between gap-2 px-3.5 py-2.5 hover:bg-[var(--vp-surface-2)]"
+                      style={{borderColor: 'var(--vp-border)'}}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-medium vp-t1 truncate">{track.title}</p>
+                        <p className="text-[11px] vp-t2 truncate">
+                          {track.artist} · {track.format}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {onPlayTrack && (
+                          <button
+                            type="button"
+                            onClick={() => onPlayTrack(track)}
+                            title="播放此曲"
+                            className="vp-chip min-h-[30px] px-2.5"
+                          >
+                            <Play className="w-3 h-3 fill-current vp-pt" />
+                            <span>播放</span>
+                          </button>
+                        )}
+                        {onRequestDeleteServerTrack && (
+                          <button
+                            type="button"
+                            onClick={() => onRequestDeleteServerTrack(track)}
+                            aria-label={`删除 ${track.title}`}
+                            title="从服务器曲库删除"
+                            className="vp-icon-btn w-8 h-8 hover:text-[var(--vp-danger)]"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : (
+            <>
           {/* 输入与搜索 */}
           <div className="space-y-2.5">
             <div className="flex flex-col sm:flex-row gap-2">
@@ -383,9 +540,25 @@ export const WishlistModal: React.FC<WishlistModalProps> = ({
                 </button>
               </div>
             </div>
-            <p className="text-[11px] vp-t3 px-1">
-              支持「歌名 歌手」或「歌手 歌名」；回车直接搜索候选
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+              <p className="text-[11px] vp-t3">
+                支持「歌名 歌手」或「歌手 歌名」；回车直接并发检索
+              </p>
+              {onOpenPlatformAccounts && (
+                <button
+                  type="button"
+                  onClick={onOpenPlatformAccounts}
+                  className="inline-flex items-center gap-1.5 text-[11px] font-semibold vp-pt hover:underline cursor-pointer"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>
+                    {platformAccountsSummary
+                      ? `抓歌账号：${platformAccountsSummary}`
+                      : '配置 YouTube / B站账号与 Cookie'}
+                  </span>
+                </button>
+              )}
+            </div>
           </div>
 
           {/* 候选预览 */}
@@ -465,7 +638,7 @@ export const WishlistModal: React.FC<WishlistModalProps> = ({
                         <div className="flex items-center gap-1.5 shrink-0">
                           <button
                             type="button"
-                            onClick={() => void handleFetchOne(rowKw)}
+                            onClick={() => void handleFetchOne(rowKw, c)}
                             disabled={Boolean(fetchingKeyword) || syncStatus.running}
                             className="vp-chip min-h-[30px] px-3 vp-chip-active"
                           >
@@ -631,23 +804,50 @@ export const WishlistModal: React.FC<WishlistModalProps> = ({
               >
                 {items.map((item) => {
                   const isFetchingItem = fetchingKeyword === item.keyword;
+                  const matchedTrack = matchTrackForKeyword(item.keyword);
                   return (
                     <div
                       key={`${item.line}-${item.keyword}`}
                       className="flex items-center justify-between gap-2 px-3.5 py-2.5 hover:bg-[var(--vp-surface-2)]"
                       style={{borderColor: 'var(--vp-border)'}}
                     >
-                      <span className="text-sm vp-t1 truncate flex-1 min-w-0">{item.keyword}</span>
+                      <div className="min-w-0 flex-1 flex items-center gap-2">
+                        <span className="text-sm vp-t1 truncate">{item.keyword}</span>
+                        {matchedTrack && <span className="vp-badge-sq shrink-0">已入库</span>}
+                      </div>
                       <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => void handleFetchOne(item.keyword)}
-                          disabled={Boolean(fetchingKeyword) || syncStatus.running}
-                          title="立即抓取此曲目"
-                          className="vp-chip min-h-[30px] px-3"
-                        >
-                          {isFetchingItem ? '抓取中...' : '单曲抓取'}
-                        </button>
+                        {matchedTrack && onPlayTrack ? (
+                          <button
+                            type="button"
+                            onClick={() => onPlayTrack(matchedTrack)}
+                            title="直接播放已入库曲目"
+                            className="vp-chip min-h-[30px] px-2.5 vp-chip-active"
+                          >
+                            <Play className="w-3 h-3 fill-current" />
+                            <span>播放</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => void handleFetchOne(item.keyword)}
+                            disabled={Boolean(fetchingKeyword) || syncStatus.running}
+                            title="立即抓取此曲目"
+                            className="vp-chip min-h-[30px] px-3"
+                          >
+                            {isFetchingItem ? '抓取中...' : '单曲抓取'}
+                          </button>
+                        )}
+                        {matchedTrack && onRequestDeleteServerTrack && (
+                          <button
+                            type="button"
+                            onClick={() => onRequestDeleteServerTrack(matchedTrack)}
+                            title="删除服务器曲库中的该音频文件"
+                            aria-label={`删除已抓歌曲 ${matchedTrack.title}`}
+                            className="vp-icon-btn w-8 h-8 hover:text-[var(--vp-danger)]"
+                          >
+                            <Server className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => void handleRemove(item.keyword)}
@@ -664,6 +864,8 @@ export const WishlistModal: React.FC<WishlistModalProps> = ({
               </div>
             )}
           </div>
+            </>
+          )}
         </div>
 
         {/* 全部重抓二次确认 */}
